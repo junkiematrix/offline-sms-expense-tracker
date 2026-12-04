@@ -10,6 +10,7 @@ import com.spendsense.offlinetracker.data.sync.OptionalFirestoreBackupRepository
 import com.spendsense.offlinetracker.notifications.NotificationHelper
 import com.spendsense.offlinetracker.sms.SmsInboxReader
 import com.spendsense.offlinetracker.sms.SmsInboxSyncManager
+import com.spendsense.offlinetracker.worker.BackgroundSmsSyncWorker
 
 class SpendSenseApp : Application() {
 
@@ -64,5 +65,7 @@ class SpendSenseApp : Application() {
             activityLogDao = database.activityLogDao(),
             cloudBackupRepository = backupRepository
         )
+
+        BackgroundSmsSyncWorker.schedule(this)
     }
 }

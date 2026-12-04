@@ -7,8 +7,6 @@ import android.provider.Settings
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import com.spendsense.offlinetracker.SpendSenseApp
-import com.spendsense.offlinetracker.data.local.ActivityLogEntry
-import com.spendsense.offlinetracker.data.local.ActivityOutcome
 import com.spendsense.offlinetracker.domain.SenderMatcher
 import com.spendsense.offlinetracker.worker.SmsExtractionWorker
 import kotlinx.coroutines.CoroutineScope
@@ -48,86 +46,40 @@ class EmailAndMessageNotificationListener : NotificationListenerService() {
         val app = applicationContext as SpendSenseApp
         CoroutineScope(Dispatchers.IO).launch {
             val activeSenders = app.database.trackedSenderDao().getActiveSenders()
-            val matched = SenderMatcher.findMatchingSender(title, activeSenders)
-                ?: SenderMatcher.findMatchingSender(subText, activeSenders)
-                ?: activeSenders.firstOrNull { sender ->
+            val hasMatch = SenderMatcher.findMatchingSender(title, activeSenders) != null ||
+                SenderMatcher.findMatchingSender(subText, activeSenders) != null ||
+                activeSenders.any { sender ->
                     val pattern = SenderMatcher.normalize(sender.senderPattern)
                     pattern.length >= 3 && lowerBody.contains(pattern)
                 }
 
-            // Skip unrelated personal emails/chats that neither match a tracked sender nor look financial
-            if (matched == null && !looksFinancial) return@launch
+            if (!hasMatch && !looksFinancial) return@launch
 
-            val senderLabel = title.ifBlank { pkg }
-            val preview = body.replace(Regex("\\s+"), " ").take(160)
             val ts = sbn.postTime.takeIf { it > 0L } ?: System.currentTimeMillis()
-            val logDao = app.database.activityLogDao()
-
-            if (activeSenders.isEmpty()) {
-                logDao.insert(
-                    ActivityLogEntry(
-                        timestamp = ts,
-                        source = sourceLabel,
-                        senderId = senderLabel,
-                        messagePreview = preview,
-                        outcome = ActivityOutcome.IGNORED_NO_TRACKED_SENDERS,
-                        details = "Ignored ($sourceLabel): No active tracked senders configured."
+            val processor = IncomingMessageProcessor(
+                senderDao = app.database.trackedSenderDao(),
+                transactionDao = app.database.transactionDao(),
+                activityLogDao = app.database.activityLogDao(),
+                onEnqueueExtraction = { senderId, displayName, msgBody, msgTs, source ->
+                    SmsExtractionWorker.enqueue(
+                        context = applicationContext,
+                        senderId = senderId,
+                        displayName = displayName,
+                        smsBody = msgBody,
+                        timestamp = msgTs,
+                        allowDemoFallback = false,
+                        deduplicate = true,
+                        source = source
                     )
-                )
-                return@launch
-            }
-
-            if (matched == null) {
-                logDao.insert(
-                    ActivityLogEntry(
-                        timestamp = ts,
-                        source = sourceLabel,
-                        senderId = senderLabel,
-                        messagePreview = preview,
-                        outcome = ActivityOutcome.IGNORED_SENDER_MISMATCH,
-                        details = "Ignored ($sourceLabel): Sender '$senderLabel' did not match any active tracked sender."
-                    )
-                )
-                return@launch
-            }
-
-            val hash = SenderMatcher.computeMessageHash(senderLabel, body)
-            if (app.database.transactionDao().countByMessageHash(hash) > 0) {
-                logDao.insert(
-                    ActivityLogEntry(
-                        timestamp = ts,
-                        source = sourceLabel,
-                        senderId = senderLabel,
-                        matchedSenderName = matched.displayName,
-                        messagePreview = preview,
-                        outcome = ActivityOutcome.IGNORED_DUPLICATE,
-                        details = "Ignored ($sourceLabel): Already processed."
-                    )
-                )
-                return@launch
-            }
-
-            logDao.insert(
-                ActivityLogEntry(
-                    timestamp = ts,
-                    source = sourceLabel,
-                    senderId = senderLabel,
-                    matchedSenderName = matched.displayName,
-                    messagePreview = preview,
-                    outcome = ActivityOutcome.QUEUED_FOR_AI,
-                    details = "Matched '${matched.displayName}' from $sourceLabel -> Queued for offline extraction."
-                )
+                }
             )
-
-            SmsExtractionWorker.enqueue(
-                context = applicationContext,
-                senderId = senderLabel,
-                displayName = matched.displayName,
-                smsBody = body,
+            processor.process(
+                senderId = title,
+                body = body,
                 timestamp = ts,
-                allowDemoFallback = false,
-                deduplicate = true,
-                source = sourceLabel
+                source = sourceLabel,
+                secondarySenderHint = subText,
+                matchBodyFallback = true
             )
         }
     }

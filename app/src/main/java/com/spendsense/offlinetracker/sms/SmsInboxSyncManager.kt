@@ -6,12 +6,9 @@ import android.content.pm.PackageManager
 import android.provider.Telephony
 import androidx.core.content.ContextCompat
 import com.spendsense.offlinetracker.data.local.ActivityLogDao
-import com.spendsense.offlinetracker.data.local.ActivityLogEntry
-import com.spendsense.offlinetracker.data.local.ActivityOutcome
 import com.spendsense.offlinetracker.data.local.TrackedSenderDao
 import com.spendsense.offlinetracker.data.local.TransactionDao
 import com.spendsense.offlinetracker.data.preferences.AppPreferences
-import com.spendsense.offlinetracker.domain.SenderMatcher
 import com.spendsense.offlinetracker.worker.SmsExtractionWorker
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -47,9 +44,25 @@ class SmsInboxSyncManager(
                 now - lookbackHoursOnFirstRun * 3_600_000L
             }
 
-            val activeSenders = senderDao.getActiveSenders()
             var enqueuedCount = 0
             var newestTimestamp = since
+            val processor = IncomingMessageProcessor(
+                senderDao = senderDao,
+                transactionDao = transactionDao,
+                activityLogDao = activityLogDao,
+                onEnqueueExtraction = { senderId, displayName, body, ts, source ->
+                    SmsExtractionWorker.enqueue(
+                        context = context.applicationContext,
+                        senderId = senderId,
+                        displayName = displayName,
+                        smsBody = body,
+                        timestamp = ts,
+                        allowDemoFallback = false,
+                        deduplicate = true,
+                        source = source
+                    )
+                }
+            )
 
             runCatching {
                 val projection = arrayOf(
@@ -74,66 +87,15 @@ class SmsInboxSyncManager(
                         val date = if (dateIdx >= 0) cursor.getLong(dateIdx) else now
                         if (date > newestTimestamp) newestTimestamp = date
 
-                        if (sender.isBlank() || body.isBlank()) continue
-
-                        val hash = SenderMatcher.computeMessageHash(sender, body)
-                        if (transactionDao.countByMessageHash(hash) > 0) {
-                            continue
-                        }
-
-                        val preview = body.trim().replace(Regex("\\s+"), " ").take(160)
-                        if (activeSenders.isEmpty()) {
-                            activityLogDao.insert(
-                                ActivityLogEntry(
-                                    timestamp = date,
-                                    source = "INBOX_SYNC",
-                                    senderId = sender,
-                                    messagePreview = preview,
-                                    outcome = ActivityOutcome.IGNORED_NO_TRACKED_SENDERS,
-                                    details = "Ignored: No active tracked senders configured."
-                                )
-                            )
-                            continue
-                        }
-
-                        val matched = SenderMatcher.findMatchingSender(sender, activeSenders)
-                        if (matched == null) {
-                            activityLogDao.insert(
-                                ActivityLogEntry(
-                                    timestamp = date,
-                                    source = "INBOX_SYNC",
-                                    senderId = sender,
-                                    messagePreview = preview,
-                                    outcome = ActivityOutcome.IGNORED_SENDER_MISMATCH,
-                                    details = "Ignored: Sender '$sender' did not match any active tracked sender criteria."
-                                )
-                            )
-                            continue
-                        }
-
-                        activityLogDao.insert(
-                            ActivityLogEntry(
-                                timestamp = date,
-                                source = "INBOX_SYNC",
-                                senderId = sender,
-                                matchedSenderName = matched.displayName,
-                                messagePreview = preview,
-                                outcome = ActivityOutcome.QUEUED_FOR_AI,
-                                details = "Inbox catch-up matched '${matched.displayName}' -> Queued for offline extraction."
-                            )
-                        )
-
-                        SmsExtractionWorker.enqueue(
-                            context = context.applicationContext,
+                        val res = processor.process(
                             senderId = sender,
-                            displayName = matched.displayName,
-                            smsBody = body,
+                            body = body,
                             timestamp = date,
-                            allowDemoFallback = false,
-                            deduplicate = true,
                             source = "INBOX_SYNC"
                         )
-                        enqueuedCount++
+                        if (res.decision == IntakeDecision.QUEUED) {
+                            enqueuedCount++
+                        }
                     }
                 }
             }
