@@ -57,6 +57,24 @@ class TransactionJsonParserTest {
     }
 
     @Test
+    fun `strips think blocks and markdown fences before parsing`() {
+        val rawWithThink = """
+            <think>
+            Analyzing the transaction from Federal Bank at Swiggy for 662.00 INR.
+            </think>
+            ```json
+            {"is_transaction": true, "amount": 662.00, "currency": "INR", "recipient": "Swiggy", "transaction_type": "DEBIT"}
+            ```
+        """.trimIndent()
+
+        val result = TransactionJsonParser.parse(rawWithThink)
+        assertTrue(result is ParseResult.Success)
+        val txn = (result as ParseResult.Success).transaction
+        assertEquals(662.00, txn.amount, 0.001)
+        assertEquals("Swiggy", txn.recipient)
+    }
+
+    @Test
     fun `returns NotTransaction when is_transaction is false`() {
         val otpJson = """
             {"is_transaction": false, "amount": 0.0, "currency": "INR", "recipient": "", "transaction_type": "NONE"}

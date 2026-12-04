@@ -39,7 +39,7 @@ Return ONLY raw JSON starting with { and ending with }. Do NOT use markdown fenc
 Required keys: is_transaction (boolean), amount (number), currency (string), recipient (string), transaction_type (string)."""
 
     fun stripMarkdownFences(raw: String): String {
-        var text = raw.trim()
+        var text = raw.replace(Regex("<think>[\\s\\S]*?</think>", RegexOption.IGNORE_CASE), "").trim()
         if (text.startsWith("```")) {
             text = text.removePrefix("```json")
                 .removePrefix("```JSON")

@@ -9,6 +9,7 @@ import com.google.ai.edge.litertlm.Engine
 import com.google.ai.edge.litertlm.EngineConfig
 import com.google.ai.edge.litertlm.Message
 import com.google.ai.edge.litertlm.SamplerConfig
+import com.google.ai.edge.litertlm.ThinkingConfig
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -61,7 +62,9 @@ class LiteRtSlmManager(
                     topP = 0.9,
                     temperature = 0.0,
                     seed = 42
-                )
+                ),
+                extraContext = mapOf("enable_thinking" to false),
+                thinkingConfig = ThinkingConfig(enableThinking = false)
             )
             conversation = activeEngine.createConversation(convConfig)
 

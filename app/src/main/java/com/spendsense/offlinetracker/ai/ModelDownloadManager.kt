@@ -133,23 +133,25 @@ class ModelDownloadManager(
 
             try {
                 var existingBytes = if (partFile.exists()) partFile.length() else 0L
-                val url = URL(effectiveUrl)
-                connection = (url.openConnection() as HttpURLConnection).apply {
-                    connectTimeout = 20_000
-                    readTimeout = 30_000
-                    instanceFollowRedirects = true
-                    if (existingBytes > 0L) {
-                        setRequestProperty("Range", "bytes=$existingBytes-")
-                    }
-                }
-                connection.connect()
+                val resolved = openConnectionFollowingRedirects(effectiveUrl, existingBytes)
+                connection = resolved.first
+                var responseCode = resolved.second
 
-                val responseCode = connection.responseCode
+                if (responseCode == 416) {
+                    // Range not satisfiable (stale partial file); restart cleanly
+                    connection.disconnect()
+                    partFile.delete()
+                    existingBytes = 0L
+                    val retry = openConnectionFollowingRedirects(effectiveUrl, 0L)
+                    connection = retry.first
+                    responseCode = retry.second
+                }
+
                 if (responseCode == HttpURLConnection.HTTP_OK) {
-                    // Server ignored Range header; restart cleanly
+                    // Server returned full body; overwrite partial file from byte 0
                     existingBytes = 0L
                 } else if (responseCode != HttpURLConnection.HTTP_PARTIAL) {
-                    throw IllegalStateException("HTTP $responseCode while downloading model")
+                    throw IllegalStateException("HTTP $responseCode while downloading ${spec.fileName}")
                 }
 
                 val contentLen = connection.contentLengthLong
@@ -312,6 +314,45 @@ class ModelDownloadManager(
                 )
             }
         }
+    }
+
+    private fun openConnectionFollowingRedirects(
+        startUrl: String,
+        rangeStartBytes: Long,
+        maxRedirects: Int = 10
+    ): Pair<HttpURLConnection, Int> {
+        var currentUrl = startUrl
+        repeat(maxRedirects) {
+            val urlObj = URL(currentUrl)
+            val conn = (urlObj.openConnection() as HttpURLConnection).apply {
+                connectTimeout = 25_000
+                readTimeout = 45_000
+                // Handle cross-host redirects manually (e.g. huggingface.co -> us.aws.cdn.hf.co)
+                instanceFollowRedirects = false
+                setRequestProperty("User-Agent", "SpendSenseOffline/1.0 (Android)")
+                if (rangeStartBytes > 0L) {
+                    setRequestProperty("Range", "bytes=$rangeStartBytes-")
+                }
+            }
+            conn.connect()
+            val code = conn.responseCode
+            if (code == HttpURLConnection.HTTP_MOVED_PERM ||
+                code == HttpURLConnection.HTTP_MOVED_TEMP ||
+                code == HttpURLConnection.HTTP_SEE_OTHER ||
+                code == 307 ||
+                code == 308
+            ) {
+                val location = conn.getHeaderField("Location")
+                conn.disconnect()
+                if (location.isNullOrBlank()) {
+                    throw IllegalStateException("HTTP $code redirect missing Location header")
+                }
+                currentUrl = URL(urlObj, location).toString()
+            } else {
+                return conn to code
+            }
+        }
+        throw IllegalStateException("Too many HTTP redirects while downloading model")
     }
 
     fun queryAvailableStorageBytes(): Long {

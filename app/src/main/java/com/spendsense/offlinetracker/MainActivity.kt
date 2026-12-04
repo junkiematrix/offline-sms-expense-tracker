@@ -30,6 +30,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -38,6 +39,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -145,11 +149,30 @@ private fun SpendSenseRoot(viewModel: MainViewModel) {
     var hasSmsPermissions by remember { mutableStateOf(checkSmsPermissions()) }
     var hasNotificationPermission by remember { mutableStateOf(checkNotificationPermission()) }
 
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                hasSmsPermissions = checkSmsPermissions()
+                hasNotificationPermission = checkNotificationPermission()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
-    ) {
-        hasSmsPermissions = checkSmsPermissions()
-        hasNotificationPermission = checkNotificationPermission()
+    ) { results ->
+        hasSmsPermissions = checkSmsPermissions() ||
+            (results[Manifest.permission.READ_SMS] == true &&
+                results[Manifest.permission.RECEIVE_SMS] == true)
+        hasNotificationPermission = checkNotificationPermission() ||
+            (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                results[Manifest.permission.POST_NOTIFICATIONS] == true)
+        if (hasSmsPermissions) {
+            showPermissionRationale = false
+        }
     }
 
     fun requestNeededPermissions() {
@@ -227,6 +250,10 @@ private fun SpendSenseRoot(viewModel: MainViewModel) {
             }
 
             composable(AppDestination.SENDERS.route) {
+                LaunchedEffect(Unit) {
+                    hasSmsPermissions = checkSmsPermissions()
+                    hasNotificationPermission = checkNotificationPermission()
+                }
                 TrackedSendersScreen(
                     trackedSenders = trackedSenders,
                     inboxSenders = inboxSenders,
@@ -258,6 +285,10 @@ private fun SpendSenseRoot(viewModel: MainViewModel) {
             }
 
             composable(AppDestination.SETTINGS.route) {
+                LaunchedEffect(Unit) {
+                    hasSmsPermissions = checkSmsPermissions()
+                    hasNotificationPermission = checkNotificationPermission()
+                }
                 SettingsScreen(
                     settings = settingsState,
                     hasSmsPermissions = hasSmsPermissions,

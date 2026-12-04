@@ -9,7 +9,7 @@ data class SettingsState(
     val cloudSyncEnabled: Boolean = false,
     val wifiOnlyDownload: Boolean = true,
     val useGpuBackend: Boolean = false,
-    val selectedModelId: String = "gemma-3-1b-it-int4",
+    val selectedModelId: String = "qwen3.5-0.8b-mixed48",
     val lastCloudSyncAt: Long? = null,
     val customModelUrl: String = ""
 )
@@ -24,7 +24,7 @@ class AppPreferences(context: Context) {
         cloudSyncEnabled = prefs.getBoolean(KEY_CLOUD_SYNC, false),
         wifiOnlyDownload = prefs.getBoolean(KEY_WIFI_ONLY, true),
         useGpuBackend = prefs.getBoolean(KEY_USE_GPU, false),
-        selectedModelId = prefs.getString(KEY_MODEL_ID, "gemma-3-1b-it-int4") ?: "gemma-3-1b-it-int4",
+        selectedModelId = prefs.getString(KEY_MODEL_ID, "qwen3.5-0.8b-mixed48") ?: "qwen3.5-0.8b-mixed48",
         lastCloudSyncAt = prefs.getLong(KEY_LAST_SYNC, 0L).takeIf { it > 0L },
         customModelUrl = prefs.getString(KEY_CUSTOM_URL, "") ?: ""
     )
