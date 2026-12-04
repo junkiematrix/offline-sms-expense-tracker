@@ -1,0 +1,174 @@
+package com.spendsense.offlinetracker.ai
+
+import com.google.ai.edge.litertlm.Backend
+import com.google.ai.edge.litertlm.Content
+import com.google.ai.edge.litertlm.Contents
+import com.google.ai.edge.litertlm.Conversation
+import com.google.ai.edge.litertlm.ConversationConfig
+import com.google.ai.edge.litertlm.Engine
+import com.google.ai.edge.litertlm.EngineConfig
+import com.google.ai.edge.litertlm.Message
+import com.google.ai.edge.litertlm.SamplerConfig
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+
+sealed interface SlmExtractionOutcome {
+    data class Transaction(val data: ExtractedTransaction, val usedDemoFallback: Boolean = false) : SlmExtractionOutcome
+    data object NotTransaction : SlmExtractionOutcome
+    data class NeedsReview(val reason: String) : SlmExtractionOutcome
+    data object ModelMissing : SlmExtractionOutcome
+}
+
+/**
+ * Single owner of LiteRT-LM Engine and Conversation AutoCloseable lifecycle.
+ * Strictly initializes Engine on a dedicated single-thread background executor
+ * and guarantees close() is called at most once and never on a failed initialization.
+ */
+class LiteRtSlmManager(
+    private val modelDownloadManager: ModelDownloadManager
+) : AutoCloseable {
+
+    private val inferenceExecutor = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "LiteRtLmInferenceThread").apply { isDaemon = true }
+    }
+    private val inferenceDispatcher = inferenceExecutor.asCoroutineDispatcher()
+
+    private var engine: Engine? = null
+    private var loadedModelPath: String? = null
+    private var loadedUseGpu: Boolean? = null
+    private var engineInitialized = false
+    private val closed = AtomicBoolean(false)
+
+    suspend fun extractTransaction(
+        smsSender: String,
+        smsBody: String,
+        useGpu: Boolean,
+        releaseAfterInference: Boolean = true
+    ): SlmExtractionOutcome = withContext(inferenceDispatcher) {
+        val modelFile = modelDownloadManager.findReadyModelFile()
+            ?: return@withContext SlmExtractionOutcome.ModelMissing
+
+        var conversation: Conversation? = null
+        try {
+            val activeEngine = ensureEngineInitialized(modelFile, useGpu)
+            val convConfig = ConversationConfig(
+                systemInstruction = Contents.of(TransactionJsonParser.SYSTEM_PROMPT),
+                samplerConfig = SamplerConfig(
+                    topK = 20,
+                    topP = 0.9,
+                    temperature = 0.0,
+                    seed = 42
+                )
+            )
+            conversation = activeEngine.createConversation(convConfig)
+
+            val prompt = "Sender: $smsSender\nSMS: $smsBody\nExtract transaction JSON:"
+            val firstResponse = extractText(conversation.sendMessage(prompt))
+            when (val firstParse = TransactionJsonParser.parse(firstResponse)) {
+                is ParseResult.Success -> return@withContext SlmExtractionOutcome.Transaction(firstParse.transaction)
+                is ParseResult.NotTransaction -> return@withContext SlmExtractionOutcome.NotTransaction
+                is ParseResult.Malformed -> {
+                    // Retry once with stricter JSON prompt
+                    val retryResponse = extractText(
+                        conversation.sendMessage(TransactionJsonParser.STRICT_RETRY_PROMPT)
+                    )
+                    when (val retryParse = TransactionJsonParser.parse(retryResponse)) {
+                        is ParseResult.Success -> return@withContext SlmExtractionOutcome.Transaction(retryParse.transaction)
+                        is ParseResult.NotTransaction -> return@withContext SlmExtractionOutcome.NotTransaction
+                        is ParseResult.Malformed -> return@withContext SlmExtractionOutcome.NeedsReview(retryParse.reason)
+                    }
+                }
+            }
+        } catch (err: Exception) {
+            return@withContext SlmExtractionOutcome.NeedsReview(
+                err.localizedMessage ?: "LiteRT-LM inference failed"
+            )
+        } finally {
+            runCatching { conversation?.close() }
+            if (releaseAfterInference) {
+                releaseEngineInternal()
+            }
+        }
+    }
+
+    private fun ensureEngineInitialized(modelFile: File, useGpu: Boolean): Engine {
+        val existing = engine
+        if (existing != null &&
+            engineInitialized &&
+            loadedModelPath == modelFile.absolutePath &&
+            loadedUseGpu == useGpu
+        ) {
+            return existing
+        }
+
+        releaseEngineInternal()
+        closed.set(false)
+
+        val backend = if (useGpu) Backend.GPU() else Backend.CPU()
+        return try {
+            initEngineWithBackend(modelFile, backend).also {
+                loadedUseGpu = useGpu
+            }
+        } catch (gpuErr: Exception) {
+            if (useGpu) {
+                // Fallback cleanly to CPU if GPU delegation fails on device
+                initEngineWithBackend(modelFile, Backend.CPU()).also {
+                    loadedUseGpu = false
+                }
+            } else {
+                throw gpuErr
+            }
+        }
+    }
+
+    private fun initEngineWithBackend(modelFile: File, backend: Backend): Engine {
+        val config = EngineConfig(
+            modelPath = modelFile.absolutePath,
+            backend = backend,
+            maxNumTokens = 2048
+        )
+        val candidate = Engine(config)
+        var initialized = false
+        try {
+            // Must execute on background single-thread executor
+            candidate.initialize()
+            initialized = true
+            engine = candidate
+            engineInitialized = true
+            loadedModelPath = modelFile.absolutePath
+            return candidate
+        } finally {
+            // Never call close() on a failed initialization
+            if (!initialized) {
+                engine = null
+                engineInitialized = false
+                loadedModelPath = null
+            }
+        }
+    }
+
+    private fun extractText(message: Message): String {
+        val parts = message.contents.contents
+            .filterIsInstance<Content.Text>()
+            .joinToString("") { it.text }
+        return parts.ifBlank { message.toString() }
+    }
+
+    private fun releaseEngineInternal() {
+        if (engineInitialized && closed.compareAndSet(false, true)) {
+            runCatching { engine?.close() }
+        }
+        engine = null
+        engineInitialized = false
+        loadedModelPath = null
+        loadedUseGpu = null
+    }
+
+    override fun close() {
+        releaseEngineInternal()
+        inferenceExecutor.shutdownNow()
+    }
+}

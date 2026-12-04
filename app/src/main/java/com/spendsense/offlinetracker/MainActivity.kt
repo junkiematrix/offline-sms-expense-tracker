@@ -1,0 +1,329 @@
+package com.spendsense.offlinetracker
+
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Analytics
+import androidx.compose.material.icons.rounded.Memory
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Sms
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigation.compose.rememberNavController
+import com.spendsense.offlinetracker.notifications.NotificationHelper
+import com.spendsense.offlinetracker.ui.MainViewModel
+import com.spendsense.offlinetracker.ui.components.TestSmsParserDialog
+import com.spendsense.offlinetracker.ui.components.TransactionConfirmationSheet
+import com.spendsense.offlinetracker.ui.screens.AiEngineScreen
+import com.spendsense.offlinetracker.ui.screens.DashboardScreen
+import com.spendsense.offlinetracker.ui.screens.SettingsScreen
+import com.spendsense.offlinetracker.ui.screens.TrackedSendersScreen
+import com.spendsense.offlinetracker.ui.theme.SpendSenseTheme
+
+enum class AppDestination(
+    val route: String,
+    val label: String,
+    val title: String,
+    val icon: ImageVector
+) {
+    DASHBOARD("dashboard", "Reports", "SpendSense Offline", Icons.Rounded.Analytics),
+    SENDERS("senders", "Senders", "Tracked Senders", Icons.Rounded.Sms),
+    AI_ENGINE("ai_engine", "AI Model", "On-Device AI Engine", Icons.Rounded.Memory),
+    SETTINGS("settings", "Settings", "Settings & Parser Test", Icons.Rounded.Settings)
+}
+
+class MainActivity : ComponentActivity() {
+
+    private val viewModel: MainViewModel by viewModels()
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge()
+        super.onCreate(savedInstanceState)
+
+        handleDeepLinkIntent(intent)
+
+        setContent {
+            SpendSenseTheme {
+                SpendSenseRoot(viewModel = viewModel)
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleDeepLinkIntent(intent)
+    }
+
+    private fun handleDeepLinkIntent(intent: Intent?) {
+        if (intent == null) return
+        val extraId = intent.getLongExtra(NotificationHelper.EXTRA_TRANSACTION_ID, -1L)
+        val uriId = intent.data?.lastPathSegment?.toLongOrNull() ?: -1L
+        val targetId = if (extraId > 0L) extraId else uriId
+        if (targetId > 0L) {
+            viewModel.openConfirmationById(targetId)
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SpendSenseRoot(viewModel: MainViewModel) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val navController = rememberNavController()
+    val backStackEntry by navController.currentBackStackEntryAsState()
+    val currentRoute = backStackEntry?.destination?.route ?: AppDestination.DASHBOARD.route
+    val currentDestination = AppDestination.entries.firstOrNull { it.route == currentRoute }
+        ?: AppDestination.DASHBOARD
+
+    val summary by viewModel.spendingSummary.collectAsStateWithLifecycle()
+    val filterState by viewModel.filterState.collectAsStateWithLifecycle()
+    val pendingTransactions by viewModel.pendingTransactions.collectAsStateWithLifecycle()
+    val trackedSenders by viewModel.trackedSenders.collectAsStateWithLifecycle()
+    val inboxSenders by viewModel.inboxSenders.collectAsStateWithLifecycle()
+    val isLoadingInbox by viewModel.isLoadingInbox.collectAsStateWithLifecycle()
+    val modelDownloadState by viewModel.modelDownloadState.collectAsStateWithLifecycle()
+    val settingsState by viewModel.settingsState.collectAsStateWithLifecycle()
+    val activeConfirmation by viewModel.activeConfirmationRecord.collectAsStateWithLifecycle()
+    val testParserState by viewModel.testParserState.collectAsStateWithLifecycle()
+    val snackbarMessage by viewModel.snackbarMessage.collectAsStateWithLifecycle()
+
+    val snackbarHostState = remember { SnackbarHostState() }
+    var showTestParserDialog by remember { mutableStateOf(false) }
+    var showPermissionRationale by remember { mutableStateOf(false) }
+
+    fun checkSmsPermissions(): Boolean {
+        val receive = ContextCompat.checkSelfPermission(context, Manifest.permission.RECEIVE_SMS) ==
+            PackageManager.PERMISSION_GRANTED
+        val read = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_SMS) ==
+            PackageManager.PERMISSION_GRANTED
+        return receive && read
+    }
+
+    fun checkNotificationPermission(): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
+                PackageManager.PERMISSION_GRANTED
+        } else {
+            true
+        }
+    }
+
+    var hasSmsPermissions by remember { mutableStateOf(checkSmsPermissions()) }
+    var hasNotificationPermission by remember { mutableStateOf(checkNotificationPermission()) }
+
+    val permissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        hasSmsPermissions = checkSmsPermissions()
+        hasNotificationPermission = checkNotificationPermission()
+    }
+
+    fun requestNeededPermissions() {
+        val needed = buildList {
+            add(Manifest.permission.RECEIVE_SMS)
+            add(Manifest.permission.READ_SMS)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                add(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }.toTypedArray()
+        permissionLauncher.launch(needed)
+    }
+
+    LaunchedEffect(snackbarMessage) {
+        val msg = snackbarMessage ?: return@LaunchedEffect
+        snackbarHostState.showSnackbar(msg)
+        viewModel.clearSnackbar()
+    }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text(currentDestination.title) }
+            )
+        },
+        snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
+        bottomBar = {
+            NavigationBar {
+                AppDestination.entries.forEach { dest ->
+                    NavigationBarItem(
+                        selected = currentRoute == dest.route,
+                        onClick = {
+                            navController.navigate(dest.route) {
+                                popUpTo(AppDestination.DASHBOARD.route) { saveState = true }
+                                launchSingleTop = true
+                                restoreState = true
+                            }
+                        },
+                        icon = { Icon(dest.icon, contentDescription = dest.label) },
+                        label = { Text(dest.label) }
+                    )
+                }
+            }
+        }
+    ) { innerPadding ->
+        NavHost(
+            navController = navController,
+            startDestination = AppDestination.DASHBOARD.route,
+            modifier = Modifier.padding(innerPadding)
+        ) {
+            composable(AppDestination.DASHBOARD.route) {
+                DashboardScreen(
+                    summary = summary,
+                    filterState = filterState,
+                    pendingTransactions = pendingTransactions,
+                    onSelectTimeframe = viewModel::selectTimeframe,
+                    onCustomDateRangeSelected = viewModel::setCustomDateRange,
+                    onSelectMerchantScope = viewModel::selectMerchantScope,
+                    onSearchQueryChange = viewModel::setSearchQuery,
+                    onOpenPendingQueue = viewModel::openNextPendingConfirmation,
+                    onSwitchCategory = viewModel::switchRecordCategory,
+                    onDeleteRecord = viewModel::deleteRecord,
+                    onOpenTestParser = {
+                        viewModel.resetTestParserStatus()
+                        showTestParserDialog = true
+                    },
+                    onNavigateToSenders = {
+                        navController.navigate(AppDestination.SENDERS.route) {
+                            popUpTo(AppDestination.DASHBOARD.route) { saveState = true }
+                            launchSingleTop = true
+                            restoreState = true
+                        }
+                    }
+                )
+            }
+
+            composable(AppDestination.SENDERS.route) {
+                TrackedSendersScreen(
+                    trackedSenders = trackedSenders,
+                    inboxSenders = inboxSenders,
+                    isLoadingInbox = isLoadingInbox,
+                    hasSmsPermissions = hasSmsPermissions,
+                    onRequestSmsPermissions = { showPermissionRationale = true },
+                    onLoadInbox = viewModel::loadInboxSenders,
+                    onAddManualSender = viewModel::addManualSender,
+                    onAddInboxBatch = viewModel::addInboxSendersBatch,
+                    onToggleActive = viewModel::toggleSenderActive,
+                    onDeleteSender = viewModel::deleteSender
+                )
+            }
+
+            composable(AppDestination.AI_ENGINE.route) {
+                AiEngineScreen(
+                    downloadState = modelDownloadState,
+                    settings = settingsState,
+                    onSelectModel = viewModel::selectModel,
+                    onCustomUrlChange = viewModel::setCustomModelUrl,
+                    onStartOrResumeDownload = { viewModel.startOrResumeDownload() },
+                    onPauseDownload = viewModel::pauseDownload,
+                    onCancelDownload = viewModel::cancelDownload,
+                    onDeleteModels = viewModel::deleteDownloadedModels,
+                    onImportLocalModel = viewModel::importLocalModel,
+                    onWifiOnlyChange = viewModel::setWifiOnlyDownload,
+                    onGpuBackendChange = viewModel::setUseGpuBackend
+                )
+            }
+
+            composable(AppDestination.SETTINGS.route) {
+                SettingsScreen(
+                    settings = settingsState,
+                    hasSmsPermissions = hasSmsPermissions,
+                    hasNotificationPermission = hasNotificationPermission,
+                    onRequestPermissions = { showPermissionRationale = true },
+                    onOpenTestParser = {
+                        viewModel.resetTestParserStatus()
+                        showTestParserDialog = true
+                    },
+                    onCloudSyncToggle = viewModel::setCloudSyncEnabled,
+                    onTriggerCloudSync = viewModel::triggerManualCloudSync
+                )
+            }
+        }
+    }
+
+    activeConfirmation?.let { record ->
+        TransactionConfirmationSheet(
+            record = record,
+            onDismiss = viewModel::dismissConfirmationSheet,
+            onConfirm = { amount, recipient, category ->
+                viewModel.confirmTransaction(record, amount, recipient, category)
+            },
+            onIgnore = {
+                viewModel.ignoreTransaction(record)
+            }
+        )
+    }
+
+    if (showTestParserDialog) {
+        TestSmsParserDialog(
+            modelStatus = modelDownloadState.status,
+            testState = testParserState,
+            onRunTest = { sender, body, allowDemo ->
+                viewModel.runTestSmsParser(sender, body, allowDemo)
+            },
+            onDismiss = { showTestParserDialog = false }
+        )
+    }
+
+    if (showPermissionRationale) {
+        AlertDialog(
+            onDismissRequest = { showPermissionRationale = false },
+            title = { Text("Offline SMS & Alert Permissions") },
+            text = {
+                Text(
+                    "SpendSense processes SMS strictly on your device using LiteRT-LM:\n\n" +
+                        "• RECEIVE_SMS & READ_SMS: Monitor selected bank senders and list your inbox senders.\n" +
+                        "• POST_NOTIFICATIONS: Alert you to categorize decoded transactions as Home, Me, or Ignore."
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showPermissionRationale = false
+                        requestNeededPermissions()
+                    }
+                ) {
+                    Text("Continue")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showPermissionRationale = false }) {
+                    Text("Not Now")
+                }
+            }
+        )
+    }
+}

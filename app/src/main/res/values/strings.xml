@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">SpendSense Offline</string>
+    <string name="channel_transactions_name">Decoded Transactions</string>
+    <string name="channel_transactions_desc">Notifications when incoming SMS transactions are decoded offline</string>
+</resources>
