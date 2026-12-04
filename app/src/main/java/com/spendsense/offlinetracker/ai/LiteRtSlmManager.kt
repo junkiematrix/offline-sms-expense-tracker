@@ -17,7 +17,11 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
 sealed interface SlmExtractionOutcome {
-    data class Transaction(val data: ExtractedTransaction, val usedDemoFallback: Boolean = false) : SlmExtractionOutcome
+    data class Transaction(
+        val data: ExtractedTransaction,
+        val usedDemoFallback: Boolean = false,
+        val note: String? = null
+    ) : SlmExtractionOutcome
     data object NotTransaction : SlmExtractionOutcome
     data class NeedsReview(val reason: String) : SlmExtractionOutcome
     data object ModelMissing : SlmExtractionOutcome
@@ -71,8 +75,36 @@ class LiteRtSlmManager(
             val prompt = "Sender: $smsSender\nSMS: $smsBody\nExtract transaction JSON:"
             val firstResponse = extractText(conversation.sendMessage(prompt))
             when (val firstParse = TransactionJsonParser.parse(firstResponse)) {
-                is ParseResult.Success -> return@withContext SlmExtractionOutcome.Transaction(firstParse.transaction)
-                is ParseResult.NotTransaction -> return@withContext SlmExtractionOutcome.NotTransaction
+                is ParseResult.Success -> {
+                    return@withContext SlmExtractionOutcome.Transaction(firstParse.transaction)
+                }
+                is ParseResult.NotTransaction -> {
+                    if (!TransactionJsonParser.looksLikeCompletedTransaction(smsBody)) {
+                        return@withContext SlmExtractionOutcome.NotTransaction
+                    }
+                    // Guard against small-SLM false negatives on alerts mentioning rewards/helplines
+                    val correctionResponse = extractText(
+                        conversation.sendMessage(TransactionJsonParser.MISCLASSIFIED_TXN_RETRY_PROMPT)
+                    )
+                    return@withContext when (val corrected = TransactionJsonParser.parse(correctionResponse)) {
+                        is ParseResult.Success -> SlmExtractionOutcome.Transaction(
+                            data = corrected.transaction,
+                            note = "Verified via SLM retry"
+                        )
+                        else -> {
+                            val fallback = TransactionJsonParser.extractTransactionFallback(smsBody)
+                            if (fallback != null) {
+                                SlmExtractionOutcome.Transaction(
+                                    data = fallback,
+                                    usedDemoFallback = true,
+                                    note = "Recovered via transaction guard after SLM false negative"
+                                )
+                            } else {
+                                SlmExtractionOutcome.NeedsReview("SLM classified as non-transaction despite spend indicators")
+                            }
+                        }
+                    }
+                }
                 is ParseResult.Malformed -> {
                     // Retry once with stricter JSON prompt
                     val retryResponse = extractText(
@@ -80,8 +112,31 @@ class LiteRtSlmManager(
                     )
                     when (val retryParse = TransactionJsonParser.parse(retryResponse)) {
                         is ParseResult.Success -> return@withContext SlmExtractionOutcome.Transaction(retryParse.transaction)
-                        is ParseResult.NotTransaction -> return@withContext SlmExtractionOutcome.NotTransaction
-                        is ParseResult.Malformed -> return@withContext SlmExtractionOutcome.NeedsReview(retryParse.reason)
+                        is ParseResult.NotTransaction -> {
+                            if (TransactionJsonParser.looksLikeCompletedTransaction(smsBody)) {
+                                val fallback = TransactionJsonParser.extractTransactionFallback(smsBody)
+                                if (fallback != null) {
+                                    return@withContext SlmExtractionOutcome.Transaction(
+                                        data = fallback,
+                                        usedDemoFallback = true,
+                                        note = "Recovered via transaction guard"
+                                    )
+                                }
+                            }
+                            return@withContext SlmExtractionOutcome.NotTransaction
+                        }
+                        is ParseResult.Malformed -> {
+                            val fallback = TransactionJsonParser.extractTransactionFallback(smsBody)
+                            return@withContext if (fallback != null) {
+                                SlmExtractionOutcome.Transaction(
+                                    data = fallback,
+                                    usedDemoFallback = true,
+                                    note = "Recovered after malformed SLM JSON"
+                                )
+                            } else {
+                                SlmExtractionOutcome.NeedsReview(retryParse.reason)
+                            }
+                        }
                     }
                 }
             }

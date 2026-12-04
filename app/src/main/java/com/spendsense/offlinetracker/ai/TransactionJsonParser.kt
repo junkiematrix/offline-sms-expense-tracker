@@ -21,22 +21,63 @@ sealed interface ParseResult {
 object TransactionJsonParser {
 
     const val SYSTEM_PROMPT = """You are an offline financial SMS parser.
-Analyze the SMS message and decide if it represents a financial transaction (debit, credit, purchase, transfer, UPI, card spend).
-Ignore OTPs, promotional offers, marketing alerts, payment reminders, or pure balance inquiries.
-Respond ONLY with a single valid JSON object matching this exact schema (no markdown, no explanation):
-{
-  "is_transaction": true,
-  "amount": 662.00,
-  "currency": "INR",
-  "recipient": "Swiggy",
-  "transaction_type": "DEBIT"
-}
-If it is NOT a financial transaction, respond ONLY with:
-{"is_transaction": false, "amount": 0.0, "currency": "INR", "recipient": "", "transaction_type": "NONE"}"""
+Classify whether an SMS reports an actual completed financial transaction (debit, purchase, UPI payment, card charge, transfer, withdrawal, credit, or refund).
+IMPORTANT RULES:
+- If the SMS states a specific transaction happened (e.g., "Your txn of ...", "debited", "spent", "paid", "charged", "purchased", "credited", "withdrawn"), ALWAYS set "is_transaction": true — EVEN IF it also mentions rewards, cashback, points, or a helpline number ("Not you? Call...").
+- Set "is_transaction": false ONLY for pure OTP/verification codes, pure promotional ads with no completed spend, payment due reminders, or balance-only alerts.
+- If no currency symbol appears on an Indian bank SMS (e.g., "txn of 501.00"), default "currency" to "INR".
+
+Examples:
+SMS: "Your txn of 501.00 at Amazon India on your Scapia Federal RuPay credit card earned you 5% rewards! Not you? Call 18002961199. - Federal Bank"
+{"is_transaction": true, "amount": 501.00, "currency": "INR", "recipient": "Amazon India", "transaction_type": "DEBIT"}
+
+SMS: "OTP is 482910 for your Federal Bank card txn of INR 500. Do not share."
+{"is_transaction": false, "amount": 0.0, "currency": "INR", "recipient": "", "transaction_type": "NONE"}
+
+SMS: "Get 50% off on Swiggy orders this weekend with Federal cards!"
+{"is_transaction": false, "amount": 0.0, "currency": "INR", "recipient": "", "transaction_type": "NONE"}
+
+Respond ONLY with a single raw JSON object (no markdown, no explanation) with keys: is_transaction, amount, currency, recipient, transaction_type."""
 
     const val STRICT_RETRY_PROMPT = """STRICT MODE: Your previous output was not valid JSON.
 Return ONLY raw JSON starting with { and ending with }. Do NOT use markdown fences or any prose.
 Required keys: is_transaction (boolean), amount (number), currency (string), recipient (string), transaction_type (string)."""
+
+    const val MISCLASSIFIED_TXN_RETRY_PROMPT = """CORRECTION: Re-read carefully. That SMS reports an actual completed financial transaction (mentions of rewards/cashback or 'Not you? Call...' are part of real bank transaction alerts, NOT promotional ads).
+Return ONLY raw JSON with "is_transaction": true, the exact numeric "amount", "currency", "recipient", and "transaction_type" ("DEBIT" or "CREDIT")."""
+
+    private val OTP_KEYWORDS = listOf(
+        "otp", "one time password", "one-time password", "verification code",
+        "security code", "do not share", "valid for"
+    )
+
+    private val PROMO_ONLY_KEYWORDS = listOf(
+        "get ", "flat ", "upto ", "up to ", "win ", "apply now", "pre-approved",
+        "offer valid", "use code", "coupon", "upgrade now", "statement generated",
+        "minimum due", "payment due", "due date"
+    )
+
+    private val COMPLETED_TXN_PHRASES = listOf(
+        "your txn of", "txn of", "transaction of", "debited", "credited",
+        "spent", "paid ", "charged", "withdrawn", "deducted", "purchased",
+        "transferred", "payment of", "earned you", "card was used",
+        "sent rs", "sent inr", "received rs", "received inr"
+    )
+
+    private val CURRENCY_AMOUNT_REGEX = Regex(
+        """(?:₹|rs\.?|inr|\$|usd|€|eur|£|gbp)\s*([0-9][0-9,]*(?:\.[0-9]{1,2})?)""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val PREPOSITION_AMOUNT_REGEX = Regex(
+        """\b(?:txn\s+of|transaction\s+of|payment\s+of|amount\s+of|amount|of|for|spent|paid|debited(?:\s+by)?|credited(?:\s+with)?)\s+([0-9][0-9,]*(?:\.[0-9]{1,2})?)\b""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val RECIPIENT_REGEX = Regex(
+        """\b(?:at|to|towards|merchant|vpa)\s+([A-Za-z0-9 &._'-]{2,40}?)(?:\s+(?:on|via|using|from|for|earned|ref|upi|avl|bal|is|not\s+you)|[.,!]|$)""",
+        RegexOption.IGNORE_CASE
+    )
 
     fun stripMarkdownFences(raw: String): String {
         var text = raw.replace(Regex("<think>[\\s\\S]*?</think>", RegexOption.IGNORE_CASE), "").trim()
@@ -98,31 +139,57 @@ Required keys: is_transaction (boolean), amount (number), currency (string), rec
         }
     }
 
-    /**
-     * Used exclusively when the user tests the parser pipeline in Settings before
-     * downloading a .litertlm model, so the end-to-end notification and confirmation
-     * sheet UX can be verified immediately.
-     */
-    fun deterministicDemoFallback(smsBody: String): ExtractedTransaction? {
+    fun isLikelyOtpOrPurePromo(smsBody: String): Boolean {
         val lower = smsBody.lowercase(Locale.US)
-        val isOtpOrPromo = (lower.contains("otp") || lower.contains("one time password") || lower.contains("verification code")) &&
-            !lower.contains("debited") && !lower.contains("spent") && !lower.contains("txn")
-        if (isOtpOrPromo) return null
+        val hasStrongCompletedVerb = lower.contains("debited") ||
+            lower.contains("credited") ||
+            lower.contains("spent") ||
+            lower.contains("withdrawn") ||
+            lower.contains("earned you") ||
+            lower.contains("your txn of") ||
+            lower.contains("card was used")
 
-        val amountRegex = Regex("""(?:₹|rs\.?|inr|\$|usd|€|eur)\s*([0-9][0-9,]*(?:\.[0-9]{1,2})?)""", RegexOption.IGNORE_CASE)
-        val match = amountRegex.find(smsBody) ?: return null
-        val amount = match.groupValues[1].replace(",", "").toDoubleOrNull() ?: return null
+        if (OTP_KEYWORDS.any { lower.contains(it) } && !hasStrongCompletedVerb) {
+            return true
+        }
+        if (PROMO_ONLY_KEYWORDS.any { lower.contains(it) } && !hasStrongCompletedVerb) {
+            return true
+        }
+        return false
+    }
+
+    fun looksLikeCompletedTransaction(smsBody: String): Boolean {
+        if (isLikelyOtpOrPurePromo(smsBody)) return false
+        val lower = smsBody.lowercase(Locale.US)
+        val hasPhrase = COMPLETED_TXN_PHRASES.any { lower.contains(it) }
+        val hasAmount = extractAmount(smsBody) != null
+        return hasPhrase && hasAmount
+    }
+
+    /**
+     * Rule-based extractor used both as a safety net when a small SLM misclassifies
+     * a clear bank transaction alert (e.g. due to "rewards" text) and for Test Parser demo mode.
+     */
+    fun extractTransactionFallback(smsBody: String): ExtractedTransaction? {
+        if (isLikelyOtpOrPurePromo(smsBody)) return null
+        val lower = smsBody.lowercase(Locale.US)
+
+        val amount = extractAmount(smsBody) ?: return null
         if (amount <= 0.0) return null
+
+        val hasCompletedSignal = COMPLETED_TXN_PHRASES.any { lower.contains(it) } ||
+            CURRENCY_AMOUNT_REGEX.containsMatchIn(smsBody)
+        if (!hasCompletedSignal) return null
 
         val currency = when {
             smsBody.contains("₹") || lower.contains("inr") || lower.contains("rs") -> "INR"
             smsBody.contains("$") || lower.contains("usd") -> "USD"
             smsBody.contains("€") || lower.contains("eur") -> "EUR"
+            smsBody.contains("£") || lower.contains("gbp") -> "GBP"
             else -> "INR"
         }
 
-        val recipientRegex = Regex("""\b(?:at|to|towards|for|merchant)\s+([A-Za-z0-9 &._-]{2,32}?)(?:\s+(?:on|via|using|from|earned|ref|upi|avl|bal)|[.,!]|$)""", RegexOption.IGNORE_CASE)
-        val recipient = recipientRegex.find(smsBody)?.groupValues?.getOrNull(1)?.trim()
+        val recipient = RECIPIENT_REGEX.find(smsBody)?.groupValues?.getOrNull(1)?.trim()
             ?.ifBlank { null } ?: "Merchant"
 
         val type = if (lower.contains("credited") || lower.contains("received") || lower.contains("refund")) {
@@ -138,6 +205,19 @@ Required keys: is_transaction (boolean), amount (number), currency (string), rec
             recipient = recipient,
             transactionType = type
         )
+    }
+
+    fun deterministicDemoFallback(smsBody: String): ExtractedTransaction? =
+        extractTransactionFallback(smsBody)
+
+    private fun extractAmount(smsBody: String): Double? {
+        val currencyMatch = CURRENCY_AMOUNT_REGEX.find(smsBody)
+            ?.groupValues?.getOrNull(1)?.replace(",", "")?.toDoubleOrNull()
+        if (currencyMatch != null && currencyMatch > 0.0) return currencyMatch
+
+        val prepMatch = PREPOSITION_AMOUNT_REGEX.find(smsBody)
+            ?.groupValues?.getOrNull(1)?.replace(",", "")?.toDoubleOrNull()
+        return prepMatch?.takeIf { it > 0.0 }
     }
 
     private fun normalizeCurrency(raw: String): String {

@@ -3,6 +3,7 @@ package com.spendsense.offlinetracker
 import com.spendsense.offlinetracker.ai.ParseResult
 import com.spendsense.offlinetracker.ai.TransactionJsonParser
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -106,5 +107,47 @@ class TransactionJsonParserTest {
     fun `deterministicDemoFallback discards OTP alerts`() {
         val otpSms = "Your OTP for Federal Bank netbanking login is 482910. Do not share with anyone."
         assertNull(TransactionJsonParser.deterministicDemoFallback(otpSms))
+        assertFalse(TransactionJsonParser.looksLikeCompletedTransaction(otpSms))
+    }
+
+    @Test
+    fun `transaction guard detects Amazon India 501 without currency symbol despite rewards text`() {
+        val sms =
+            "Your txn of 501.00 at Amazon India on your Scapia Federal RuPay credit card earned you 5% rewards! Not you? Call 18002961199. - Federal Bank"
+        assertTrue(TransactionJsonParser.looksLikeCompletedTransaction(sms))
+
+        val extracted = TransactionJsonParser.extractTransactionFallback(sms)
+        assertNotNull(extracted)
+        assertEquals(501.00, extracted!!.amount, 0.001)
+        assertEquals("INR", extracted.currency)
+        assertEquals("Amazon India", extracted.recipient)
+        assertEquals("DEBIT", extracted.transactionType)
+    }
+
+    @Test
+    fun `transaction guard rejects OTP referencing txn amount and pure promo ads`() {
+        val otpWithAmount =
+            "OTP is 482910 for your Federal Bank card txn of INR 500 at Amazon. Do not share."
+        val promoSms =
+            "Get 50% off up to Rs 200 on Swiggy orders this weekend with Federal cards!"
+
+        assertFalse(TransactionJsonParser.looksLikeCompletedTransaction(otpWithAmount))
+        assertNull(TransactionJsonParser.extractTransactionFallback(otpWithAmount))
+
+        assertFalse(TransactionJsonParser.looksLikeCompletedTransaction(promoSms))
+        assertNull(TransactionJsonParser.extractTransactionFallback(promoSms))
+    }
+
+    @Test
+    fun `extractTransactionFallback extracts UPI debit with comma amount`() {
+        val upiSms = "INR 1,249.50 debited from A/c XX1234 to Zomato via UPI Ref 987654."
+        assertTrue(TransactionJsonParser.looksLikeCompletedTransaction(upiSms))
+
+        val extracted = TransactionJsonParser.extractTransactionFallback(upiSms)
+        assertNotNull(extracted)
+        assertEquals(1249.50, extracted!!.amount, 0.001)
+        assertEquals("INR", extracted.currency)
+        assertEquals("Zomato", extracted.recipient)
+        assertEquals("DEBIT", extracted.transactionType)
     }
 }

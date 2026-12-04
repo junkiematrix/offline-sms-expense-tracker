@@ -196,7 +196,8 @@ class SmsExtractionWorker(
                 "Saved for Manual Review ($why) -> Notification sent."
             } else {
                 val formatted = NotificationHelper.formatCurrency(saved.amount, saved.currency)
-                "Decoded $formatted at ${saved.recipient} -> Notification sent (Awaiting Home/Me/Ignore)."
+                val suffix = (outcome as? SlmExtractionOutcome.Transaction)?.note?.let { " ($it)" }.orEmpty()
+                "Decoded $formatted at ${saved.recipient}$suffix -> Notification sent (Awaiting Home/Me/Ignore)."
             }
             logDao.insert(
                 ActivityLogEntry(
