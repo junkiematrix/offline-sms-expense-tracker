@@ -5,6 +5,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -14,6 +15,7 @@ import androidx.activity.viewModels
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Analytics
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Sms
@@ -47,10 +49,13 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import com.spendsense.offlinetracker.data.local.MatchMode
 import com.spendsense.offlinetracker.notifications.NotificationHelper
+import com.spendsense.offlinetracker.sms.EmailAndMessageNotificationListener
 import com.spendsense.offlinetracker.ui.MainViewModel
 import com.spendsense.offlinetracker.ui.components.TestSmsParserDialog
 import com.spendsense.offlinetracker.ui.components.TransactionConfirmationSheet
+import com.spendsense.offlinetracker.ui.screens.ActivityLogScreen
 import com.spendsense.offlinetracker.ui.screens.AiEngineScreen
 import com.spendsense.offlinetracker.ui.screens.DashboardScreen
 import com.spendsense.offlinetracker.ui.screens.SettingsScreen
@@ -65,6 +70,7 @@ enum class AppDestination(
 ) {
     DASHBOARD("dashboard", "Reports", "SpendSense Offline", Icons.Rounded.Analytics),
     SENDERS("senders", "Senders", "Tracked Senders", Icons.Rounded.Sms),
+    ACTIVITY("activity", "Activity", "Daily Activity Log", Icons.Rounded.History),
     AI_ENGINE("ai_engine", "AI Model", "On-Device AI Engine", Icons.Rounded.Memory),
     SETTINGS("settings", "Settings", "Settings & Parser Test", Icons.Rounded.Settings)
 }
@@ -117,6 +123,8 @@ private fun SpendSenseRoot(viewModel: MainViewModel) {
     val filterState by viewModel.filterState.collectAsStateWithLifecycle()
     val pendingTransactions by viewModel.pendingTransactions.collectAsStateWithLifecycle()
     val trackedSenders by viewModel.trackedSenders.collectAsStateWithLifecycle()
+    val activityLogs by viewModel.activityLogs.collectAsStateWithLifecycle()
+    val isSyncingInbox by viewModel.isSyncingInbox.collectAsStateWithLifecycle()
     val inboxSenders by viewModel.inboxSenders.collectAsStateWithLifecycle()
     val isLoadingInbox by viewModel.isLoadingInbox.collectAsStateWithLifecycle()
     val modelDownloadState by viewModel.modelDownloadState.collectAsStateWithLifecycle()
@@ -148,6 +156,9 @@ private fun SpendSenseRoot(viewModel: MainViewModel) {
 
     var hasSmsPermissions by remember { mutableStateOf(checkSmsPermissions()) }
     var hasNotificationPermission by remember { mutableStateOf(checkNotificationPermission()) }
+    var hasEmailNotificationAccess by remember {
+        mutableStateOf(EmailAndMessageNotificationListener.isEnabled(context))
+    }
 
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
@@ -155,6 +166,10 @@ private fun SpendSenseRoot(viewModel: MainViewModel) {
             if (event == Lifecycle.Event.ON_RESUME) {
                 hasSmsPermissions = checkSmsPermissions()
                 hasNotificationPermission = checkNotificationPermission()
+                hasEmailNotificationAccess = EmailAndMessageNotificationListener.isEnabled(context)
+                if (hasSmsPermissions) {
+                    viewModel.syncRecentInbox(showFeedback = false)
+                }
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -268,6 +283,19 @@ private fun SpendSenseRoot(viewModel: MainViewModel) {
                 )
             }
 
+            composable(AppDestination.ACTIVITY.route) {
+                ActivityLogScreen(
+                    logs = activityLogs,
+                    isSyncingInbox = isSyncingInbox,
+                    hasSmsPermissions = hasSmsPermissions,
+                    onScanInboxNow = { viewModel.syncRecentInbox(showFeedback = true) },
+                    onClearLogs = viewModel::clearActivityLogs,
+                    onQuickTrackSender = { senderId ->
+                        viewModel.addManualSender(senderId, senderId, MatchMode.CONTAINS)
+                    }
+                )
+            }
+
             composable(AppDestination.AI_ENGINE.route) {
                 AiEngineScreen(
                     downloadState = modelDownloadState,
@@ -288,12 +316,17 @@ private fun SpendSenseRoot(viewModel: MainViewModel) {
                 LaunchedEffect(Unit) {
                     hasSmsPermissions = checkSmsPermissions()
                     hasNotificationPermission = checkNotificationPermission()
+                    hasEmailNotificationAccess = EmailAndMessageNotificationListener.isEnabled(context)
                 }
                 SettingsScreen(
                     settings = settingsState,
                     hasSmsPermissions = hasSmsPermissions,
                     hasNotificationPermission = hasNotificationPermission,
+                    hasEmailNotificationAccess = hasEmailNotificationAccess,
                     onRequestPermissions = { showPermissionRationale = true },
+                    onOpenNotificationListenerSettings = {
+                        context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                    },
                     onOpenTestParser = {
                         viewModel.resetTestParserStatus()
                         showTestParserDialog = true

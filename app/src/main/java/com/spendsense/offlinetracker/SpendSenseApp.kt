@@ -9,6 +9,7 @@ import com.spendsense.offlinetracker.data.repository.ExpenseRepository
 import com.spendsense.offlinetracker.data.sync.OptionalFirestoreBackupRepository
 import com.spendsense.offlinetracker.notifications.NotificationHelper
 import com.spendsense.offlinetracker.sms.SmsInboxReader
+import com.spendsense.offlinetracker.sms.SmsInboxSyncManager
 
 class SpendSenseApp : Application() {
 
@@ -30,6 +31,9 @@ class SpendSenseApp : Application() {
     lateinit var smsInboxReader: SmsInboxReader
         private set
 
+    lateinit var smsInboxSyncManager: SmsInboxSyncManager
+        private set
+
     override fun onCreate() {
         super.onCreate()
         NotificationHelper.ensureChannels(this)
@@ -39,6 +43,13 @@ class SpendSenseApp : Application() {
         modelDownloadManager = ModelDownloadManager(this, preferences)
         slmManager = LiteRtSlmManager(modelDownloadManager)
         smsInboxReader = SmsInboxReader(this)
+        smsInboxSyncManager = SmsInboxSyncManager(
+            context = this,
+            preferences = preferences,
+            senderDao = database.trackedSenderDao(),
+            transactionDao = database.transactionDao(),
+            activityLogDao = database.activityLogDao()
+        )
 
         val backupRepository = OptionalFirestoreBackupRepository(
             context = this,
@@ -50,6 +61,7 @@ class SpendSenseApp : Application() {
             context = this,
             senderDao = database.trackedSenderDao(),
             transactionDao = database.transactionDao(),
+            activityLogDao = database.activityLogDao(),
             cloudBackupRepository = backupRepository
         )
     }

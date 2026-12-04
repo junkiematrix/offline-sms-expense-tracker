@@ -16,4 +16,11 @@ class Converters {
     @TypeConverter
     fun toCategory(value: String): TransactionCategory =
         runCatching { TransactionCategory.valueOf(value) }.getOrDefault(TransactionCategory.NEEDS_REVIEW)
+
+    @TypeConverter
+    fun fromActivityOutcome(value: ActivityOutcome): String = value.name
+
+    @TypeConverter
+    fun toActivityOutcome(value: String): ActivityOutcome =
+        runCatching { ActivityOutcome.valueOf(value) }.getOrDefault(ActivityOutcome.ERROR)
 }

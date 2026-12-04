@@ -16,6 +16,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CloudSync
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.MarkEmailRead
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
@@ -40,7 +41,9 @@ fun SettingsScreen(
     settings: SettingsState,
     hasSmsPermissions: Boolean,
     hasNotificationPermission: Boolean,
+    hasEmailNotificationAccess: Boolean,
     onRequestPermissions: () -> Unit,
+    onOpenNotificationListenerSettings: () -> Unit,
     onOpenTestParser: () -> Unit,
     onCloudSyncToggle: (Boolean) -> Unit,
     onTriggerCloudSync: () -> Unit,
@@ -120,6 +123,7 @@ fun SettingsScreen(
                     }
                     PermissionStatusRow("SMS Receive & Read", hasSmsPermissions)
                     PermissionStatusRow("Post Notifications", hasNotificationPermission)
+                    PermissionStatusRow("Email & RCS Notification Access", hasEmailNotificationAccess)
                     if (!hasSmsPermissions || !hasNotificationPermission) {
                         FilledTonalButton(
                             onClick = onRequestPermissions,
@@ -128,6 +132,21 @@ fun SettingsScreen(
                         ) {
                             Text("Grant Missing Permissions")
                         }
+                    }
+                    FilledTonalButton(
+                        onClick = onOpenNotificationListenerSettings,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Rounded.MarkEmailRead, contentDescription = null)
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            if (hasEmailNotificationAccess) {
+                                "Manage Email & RCS Access (Active)"
+                            } else {
+                                "Enable Email & RCS Alert Capture"
+                            }
+                        )
                     }
                 }
             }

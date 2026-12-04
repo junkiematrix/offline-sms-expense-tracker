@@ -59,6 +59,12 @@ class AppPreferences(context: Context) {
         _state.value = load()
     }
 
+    fun getLastInboxSyncAt(): Long = prefs.getLong(KEY_LAST_INBOX_SYNC, 0L)
+
+    fun setLastInboxSyncAt(timestamp: Long) {
+        prefs.edit().putLong(KEY_LAST_INBOX_SYNC, timestamp).apply()
+    }
+
     companion object {
         private const val KEY_CLOUD_SYNC = "cloud_sync_enabled"
         private const val KEY_WIFI_ONLY = "wifi_only_download"
@@ -66,5 +72,6 @@ class AppPreferences(context: Context) {
         private const val KEY_MODEL_ID = "selected_model_id"
         private const val KEY_LAST_SYNC = "last_cloud_sync_at"
         private const val KEY_CUSTOM_URL = "custom_model_url"
+        private const val KEY_LAST_INBOX_SYNC = "last_inbox_sync_at"
     }
 }

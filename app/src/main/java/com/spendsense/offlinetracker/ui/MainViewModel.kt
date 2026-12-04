@@ -10,6 +10,7 @@ import com.spendsense.offlinetracker.SpendSenseApp
 import com.spendsense.offlinetracker.ai.ModelCatalog
 import com.spendsense.offlinetracker.ai.ModelDownloadState
 import com.spendsense.offlinetracker.ai.SlmModelSpec
+import com.spendsense.offlinetracker.data.local.ActivityLogEntry
 import com.spendsense.offlinetracker.data.local.MatchMode
 import com.spendsense.offlinetracker.data.local.TrackedSender
 import com.spendsense.offlinetracker.data.local.TransactionCategory
@@ -66,6 +67,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val trackedSenders: StateFlow<List<TrackedSender>> =
         repository.observeTrackedSenders()
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val activityLogs: StateFlow<List<ActivityLogEntry>> =
+        repository.observeActivityLogs()
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    private val _isSyncingInbox = MutableStateFlow(false)
+    val isSyncingInbox: StateFlow<Boolean> = _isSyncingInbox.asStateFlow()
 
     val modelDownloadState: StateFlow<ModelDownloadState> = modelDownloadManager.state
     val settingsState: StateFlow<SettingsState> = preferences.state
@@ -310,7 +318,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             smsBody = smsBody,
             timestamp = System.currentTimeMillis(),
             allowDemoFallback = allowDemoFallback,
-            deduplicate = false
+            deduplicate = false,
+            source = "TEST_PARSER"
         )
 
         viewModelScope.launch {
@@ -355,5 +364,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun resetTestParserStatus() {
         _testParserState.value = TestParserUiState()
+    }
+
+    fun syncRecentInbox(showFeedback: Boolean = false) {
+        viewModelScope.launch {
+            _isSyncingInbox.value = true
+            val count = app.smsInboxSyncManager.syncRecentInbox()
+            _isSyncingInbox.value = false
+            if (showFeedback) {
+                _snackbarMessage.value = if (count > 0) {
+                    "Queued $count new SMS message(s) for extraction"
+                } else {
+                    "Inbox scan complete — check Activity Log for details"
+                }
+            }
+        }
+    }
+
+    fun clearActivityLogs() {
+        viewModelScope.launch {
+            repository.clearActivityLogs()
+            _snackbarMessage.value = "Activity log cleared"
+        }
     }
 }

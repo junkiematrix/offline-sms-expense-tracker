@@ -17,6 +17,17 @@ enum class TransactionCategory {
     IGNORED
 }
 
+enum class ActivityOutcome {
+    QUEUED_FOR_AI,
+    PROCESSED_TRANSACTION,
+    DISCARDED_NON_TRANSACTION,
+    NEEDS_REVIEW,
+    IGNORED_NO_TRACKED_SENDERS,
+    IGNORED_SENDER_MISMATCH,
+    IGNORED_DUPLICATE,
+    ERROR
+}
+
 @Entity(
     tableName = "tracked_senders",
     indices = [Index(value = ["senderPattern"], unique = true)]
@@ -48,4 +59,19 @@ data class TransactionRecord(
     val category: TransactionCategory = TransactionCategory.PENDING,
     val timestamp: Long = System.currentTimeMillis(),
     val isSyncedToCloud: Boolean = false
+)
+
+@Entity(
+    tableName = "activity_logs",
+    indices = [Index(value = ["timestamp"])]
+)
+data class ActivityLogEntry(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    val timestamp: Long = System.currentTimeMillis(),
+    val source: String,
+    val senderId: String,
+    val matchedSenderName: String? = null,
+    val messagePreview: String,
+    val outcome: ActivityOutcome,
+    val details: String
 )

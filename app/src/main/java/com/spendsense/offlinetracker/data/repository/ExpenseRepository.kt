@@ -1,6 +1,8 @@
 package com.spendsense.offlinetracker.data.repository
 
 import android.content.Context
+import com.spendsense.offlinetracker.data.local.ActivityLogDao
+import com.spendsense.offlinetracker.data.local.ActivityLogEntry
 import com.spendsense.offlinetracker.data.local.MatchMode
 import com.spendsense.offlinetracker.data.local.TrackedSender
 import com.spendsense.offlinetracker.data.local.TrackedSenderDao
@@ -16,6 +18,7 @@ class ExpenseRepository(
     private val context: Context,
     private val senderDao: TrackedSenderDao,
     private val transactionDao: TransactionDao,
+    private val activityLogDao: ActivityLogDao,
     private val cloudBackupRepository: CloudBackupRepository
 ) {
     fun observeTrackedSenders(): Flow<List<TrackedSender>> = senderDao.observeAll()
@@ -25,6 +28,13 @@ class ExpenseRepository(
 
     fun observePendingTransactions(): Flow<List<TransactionRecord>> =
         transactionDao.observePendingAndReview()
+
+    fun observeActivityLogs(): Flow<List<ActivityLogEntry>> =
+        activityLogDao.observeRecent()
+
+    suspend fun clearActivityLogs() {
+        activityLogDao.clearAll()
+    }
 
     fun observeTransactionById(id: Long): Flow<TransactionRecord?> =
         transactionDao.observeById(id)

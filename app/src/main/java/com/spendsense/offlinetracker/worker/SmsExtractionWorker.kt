@@ -1,15 +1,20 @@
 package com.spendsense.offlinetracker.worker
 
 import android.content.Context
+import androidx.core.app.NotificationCompat
 import androidx.work.CoroutineWorker
 import androidx.work.Data
 import androidx.work.ExistingWorkPolicy
+import androidx.work.ForegroundInfo
 import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.OutOfQuotaPolicy
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.spendsense.offlinetracker.SpendSenseApp
 import com.spendsense.offlinetracker.ai.SlmExtractionOutcome
 import com.spendsense.offlinetracker.ai.TransactionJsonParser
+import com.spendsense.offlinetracker.data.local.ActivityLogEntry
+import com.spendsense.offlinetracker.data.local.ActivityOutcome
 import com.spendsense.offlinetracker.data.local.TransactionCategory
 import com.spendsense.offlinetracker.data.local.TransactionRecord
 import com.spendsense.offlinetracker.domain.SenderMatcher
@@ -20,6 +25,21 @@ class SmsExtractionWorker(
     params: WorkerParameters
 ) : CoroutineWorker(appContext, params) {
 
+    override suspend fun getForegroundInfo(): ForegroundInfo {
+        NotificationHelper.ensureChannels(applicationContext)
+        val notification = NotificationCompat.Builder(
+            applicationContext,
+            NotificationHelper.CHANNEL_TRANSACTIONS
+        )
+            .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setContentTitle("Analyzing message offline")
+            .setContentText("Extracting transaction details on-device...")
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setOngoing(true)
+            .build()
+        return ForegroundInfo(FOREGROUND_NOTIFICATION_ID, notification)
+    }
+
     override suspend fun doWork(): Result {
         val senderId = inputData.getString(KEY_SENDER_ID).orEmpty()
         val displayName = inputData.getString(KEY_DISPLAY_NAME).orEmpty().ifBlank { senderId }
@@ -27,6 +47,7 @@ class SmsExtractionWorker(
         val timestamp = inputData.getLong(KEY_TIMESTAMP, System.currentTimeMillis())
         val allowDemoFallback = inputData.getBoolean(KEY_ALLOW_DEMO_FALLBACK, false)
         val deduplicate = inputData.getBoolean(KEY_DEDUPLICATE, true)
+        val source = inputData.getString(KEY_SOURCE).orEmpty().ifBlank { "SMS_RECEIVER" }
 
         if (senderId.isBlank() || rawBody.isBlank()) {
             return Result.failure()
@@ -34,7 +55,9 @@ class SmsExtractionWorker(
 
         val app = applicationContext as SpendSenseApp
         val dao = app.database.transactionDao()
+        val logDao = app.database.activityLogDao()
         val messageHash = SenderMatcher.computeMessageHash(senderId, rawBody)
+        val preview = rawBody.trim().replace(Regex("\\s+"), " ").take(160)
 
         if (deduplicate) {
             val recent = dao.countRecentDuplicate(
@@ -43,6 +66,17 @@ class SmsExtractionWorker(
                 sinceTimestamp = timestamp - DEDUP_WINDOW_MS
             )
             if (recent > 0) {
+                logDao.insert(
+                    ActivityLogEntry(
+                        timestamp = System.currentTimeMillis(),
+                        source = source,
+                        senderId = senderId,
+                        matchedSenderName = displayName,
+                        messagePreview = preview,
+                        outcome = ActivityOutcome.IGNORED_DUPLICATE,
+                        details = "Skipped duplicate transaction inside worker."
+                    )
+                )
                 return Result.success()
             }
         }
@@ -69,7 +103,17 @@ class SmsExtractionWorker(
                 )
             }
             is SlmExtractionOutcome.NotTransaction -> {
-                // Silently discard OTPs, promos, and balance inquiries
+                logDao.insert(
+                    ActivityLogEntry(
+                        timestamp = System.currentTimeMillis(),
+                        source = source,
+                        senderId = senderId,
+                        matchedSenderName = displayName,
+                        messagePreview = preview,
+                        outcome = ActivityOutcome.DISCARDED_NON_TRANSACTION,
+                        details = "Processed by AI: Classified as OTP/Promo/Non-transaction -> Silently discarded."
+                    )
+                )
                 null
             }
             is SlmExtractionOutcome.NeedsReview -> {
@@ -99,6 +143,17 @@ class SmsExtractionWorker(
                             timestamp = timestamp
                         )
                     } else {
+                        logDao.insert(
+                            ActivityLogEntry(
+                                timestamp = System.currentTimeMillis(),
+                                source = source,
+                                senderId = senderId,
+                                matchedSenderName = displayName,
+                                messagePreview = preview,
+                                outcome = ActivityOutcome.DISCARDED_NON_TRANSACTION,
+                                details = "Demo parser classified message as non-transaction."
+                            )
+                        )
                         null
                     }
                 } else {
@@ -124,6 +179,37 @@ class SmsExtractionWorker(
                 record = saved,
                 senderDisplayName = displayName
             )
+
+            val logOutcome = if (saved.category == TransactionCategory.NEEDS_REVIEW) {
+                ActivityOutcome.NEEDS_REVIEW
+            } else {
+                ActivityOutcome.PROCESSED_TRANSACTION
+            }
+            val logDetails = if (saved.category == TransactionCategory.NEEDS_REVIEW) {
+                val why = if (outcome is SlmExtractionOutcome.ModelMissing) {
+                    "No .litertlm model downloaded yet"
+                } else if (outcome is SlmExtractionOutcome.NeedsReview) {
+                    outcome.reason
+                } else {
+                    "Requires manual review"
+                }
+                "Saved for Manual Review ($why) -> Notification sent."
+            } else {
+                val formatted = NotificationHelper.formatCurrency(saved.amount, saved.currency)
+                "Decoded $formatted at ${saved.recipient} -> Notification sent (Awaiting Home/Me/Ignore)."
+            }
+            logDao.insert(
+                ActivityLogEntry(
+                    timestamp = System.currentTimeMillis(),
+                    source = source,
+                    senderId = senderId,
+                    matchedSenderName = displayName,
+                    messagePreview = preview,
+                    outcome = logOutcome,
+                    details = logDetails
+                )
+            )
+
             return Result.success(
                 Data.Builder()
                     .putLong(KEY_RESULT_TRANSACTION_ID, insertedId)
@@ -141,8 +227,10 @@ class SmsExtractionWorker(
         const val KEY_TIMESTAMP = "timestamp"
         const val KEY_ALLOW_DEMO_FALLBACK = "allow_demo_fallback"
         const val KEY_DEDUPLICATE = "deduplicate"
+        const val KEY_SOURCE = "source"
         const val KEY_RESULT_TRANSACTION_ID = "result_transaction_id"
         private const val DEDUP_WINDOW_MS = 60_000L
+        private const val FOREGROUND_NOTIFICATION_ID = 9001
 
         fun enqueue(
             context: Context,
@@ -151,7 +239,8 @@ class SmsExtractionWorker(
             smsBody: String,
             timestamp: Long,
             allowDemoFallback: Boolean = false,
-            deduplicate: Boolean = true
+            deduplicate: Boolean = true,
+            source: String = "SMS_RECEIVER"
         ): String {
             val messageHash = SenderMatcher.computeMessageHash(senderId, smsBody)
             val uniqueName = if (deduplicate) "sms_extract_$messageHash" else "sms_test_${System.nanoTime()}"
@@ -163,10 +252,12 @@ class SmsExtractionWorker(
                 .putLong(KEY_TIMESTAMP, timestamp)
                 .putBoolean(KEY_ALLOW_DEMO_FALLBACK, allowDemoFallback)
                 .putBoolean(KEY_DEDUPLICATE, deduplicate)
+                .putString(KEY_SOURCE, source)
                 .build()
 
             val request = OneTimeWorkRequestBuilder<SmsExtractionWorker>()
                 .setInputData(input)
+                .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
                 .build()
 
             WorkManager.getInstance(context).enqueueUniqueWork(
