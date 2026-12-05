@@ -51,6 +51,9 @@ interface TransactionDao {
     @Query("SELECT COUNT(*) FROM transaction_records WHERE messageHash = :messageHash")
     suspend fun countByMessageHash(messageHash: String): Int
 
+    @Query("SELECT * FROM transaction_records WHERE messageHash = :messageHash LIMIT 1")
+    suspend fun findByMessageHash(messageHash: String): TransactionRecord?
+
     @Query(
         "SELECT * FROM transaction_records " +
             "WHERE category IN ('HOME', 'ME') AND isSyncedToCloud = 0"

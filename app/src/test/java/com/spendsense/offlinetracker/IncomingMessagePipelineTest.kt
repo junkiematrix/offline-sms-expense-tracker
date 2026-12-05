@@ -299,6 +299,9 @@ private class InMemoryTransactionDao : TransactionDao {
     override suspend fun countByMessageHash(messageHash: String): Int =
         items.count { it.messageHash == messageHash }
 
+    override suspend fun findByMessageHash(messageHash: String): TransactionRecord? =
+        items.firstOrNull { it.messageHash == messageHash }
+
     override suspend fun getUnsyncedConfirmed(): List<TransactionRecord> =
         items.filter { (it.category == TransactionCategory.HOME || it.category == TransactionCategory.ME) && !it.isSyncedToCloud }
 
@@ -317,6 +320,10 @@ private class InMemoryActivityLogDao : ActivityLogDao {
     private var nextId = 1L
 
     override fun observeRecent(limit: Int): Flow<List<ActivityLogEntry>> = flow
+
+    override suspend fun getBySenderSince(senderId: String, sinceTimestamp: Long): List<ActivityLogEntry> =
+        entries.filter { it.senderId.equals(senderId, ignoreCase = true) && it.timestamp >= sinceTimestamp }
+            .sortedBy { it.timestamp }
 
     override suspend fun insert(entry: ActivityLogEntry): Long {
         val withId = if (entry.id == 0L) entry.copy(id = nextId++) else entry

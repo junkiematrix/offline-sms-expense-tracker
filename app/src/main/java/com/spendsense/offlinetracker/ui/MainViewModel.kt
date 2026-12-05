@@ -9,8 +9,11 @@ import androidx.work.WorkManager
 import com.spendsense.offlinetracker.SpendSenseApp
 import com.spendsense.offlinetracker.ai.ModelCatalog
 import com.spendsense.offlinetracker.ai.ModelDownloadState
+import com.spendsense.offlinetracker.ai.SlmExtractionOutcome
 import com.spendsense.offlinetracker.ai.SlmModelSpec
+import com.spendsense.offlinetracker.ai.TransactionJsonParser
 import com.spendsense.offlinetracker.data.local.ActivityLogEntry
+import com.spendsense.offlinetracker.data.local.ActivityOutcome
 import com.spendsense.offlinetracker.data.local.MatchMode
 import com.spendsense.offlinetracker.data.local.TrackedSender
 import com.spendsense.offlinetracker.data.local.TransactionCategory
@@ -18,11 +21,15 @@ import com.spendsense.offlinetracker.data.local.TransactionRecord
 import com.spendsense.offlinetracker.data.preferences.SettingsState
 import com.spendsense.offlinetracker.data.sync.SyncResult
 import com.spendsense.offlinetracker.domain.MerchantScopeFilter
+import com.spendsense.offlinetracker.domain.SenderMatcher
 import com.spendsense.offlinetracker.domain.SpendingAnalytics
 import com.spendsense.offlinetracker.domain.SpendingSummary
 import com.spendsense.offlinetracker.domain.TimeframeFilter
+import com.spendsense.offlinetracker.notifications.NotificationHelper
 import com.spendsense.offlinetracker.sms.InboxSenderPreview
+import com.spendsense.offlinetracker.sms.SmsInboxMessage
 import com.spendsense.offlinetracker.worker.SmsExtractionWorker
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -30,6 +37,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.util.Locale
 
 data class DashboardFilterState(
     val timeframe: TimeframeFilter = TimeframeFilter.THIS_MONTH,
@@ -43,6 +52,25 @@ data class TestParserUiState(
     val isRunning: Boolean = false,
     val statusMessage: String? = null,
     val lastTransactionId: Long? = null
+)
+
+data class BatchReviewItem(
+    val record: TransactionRecord,
+    val selectedCategory: TransactionCategory = TransactionCategory.ME,
+    val editedAmount: String,
+    val editedRecipient: String,
+    val note: String? = null
+)
+
+data class BatchReviewState(
+    val isVisible: Boolean = false,
+    val senderLabel: String = "",
+    val isProcessing: Boolean = false,
+    val processedCount: Int = 0,
+    val totalCount: Int = 0,
+    val discardedNonTxnCount: Int = 0,
+    val items: List<BatchReviewItem> = emptyList(),
+    val statusMessage: String? = null
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -121,6 +149,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _testParserState = MutableStateFlow(TestParserUiState())
     val testParserState: StateFlow<TestParserUiState> = _testParserState.asStateFlow()
+
+    private val _batchReviewState = MutableStateFlow(BatchReviewState())
+    val batchReviewState: StateFlow<BatchReviewState> = _batchReviewState.asStateFlow()
 
     private val _snackbarMessage = MutableStateFlow<String?>(null)
     val snackbarMessage: StateFlow<String?> = _snackbarMessage.asStateFlow()
@@ -386,5 +417,352 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             repository.clearActivityLogs()
             _snackbarMessage.value = "Activity log cleared"
         }
+    }
+
+    // --- Batch Track & Process Since Message ---
+
+    fun trackAndProcessSince(entry: ActivityLogEntry) {
+        if (_batchReviewState.value.isProcessing) {
+            _snackbarMessage.value = "Batch analysis is already running"
+            return
+        }
+
+        viewModelScope.launch {
+            val tracked = repository.ensureSenderActive(
+                pattern = entry.senderId,
+                displayName = entry.senderId,
+                matchMode = MatchMode.CONTAINS
+            )
+            if (tracked == null) {
+                _snackbarMessage.value = "Could not add sender ${entry.senderId}"
+                return@launch
+            }
+
+            _batchReviewState.value = BatchReviewState(
+                isVisible = true,
+                senderLabel = entry.senderId,
+                isProcessing = true,
+                statusMessage = "Loading messages from ${entry.senderId}..."
+            )
+
+            try {
+                val collectedMessages = withContext(Dispatchers.IO) {
+                    val inboxList = app.smsInboxReader.loadMessagesFromSenderSince(
+                        sender = tracked,
+                        sinceTimestamp = entry.timestamp
+                    )
+                    val byHash = linkedMapOf<String, SmsInboxMessage>()
+                    inboxList.forEach { msg ->
+                        byHash[SenderMatcher.computeMessageHash(msg.address, msg.body)] = msg
+                    }
+
+                    // Also include matching log entries since that message if not present in SMS inbox (e.g. RCS/Email)
+                    val relatedLogs = repository.getActivityLogsBySenderSince(
+                        senderId = entry.senderId,
+                        sinceTimestamp = (entry.timestamp - 5_000L).coerceAtLeast(0L)
+                    )
+                    for (logItem in relatedLogs) {
+                        if (logItem.messagePreview.isNotBlank()) {
+                            val h = SenderMatcher.computeMessageHash(logItem.senderId, logItem.messagePreview)
+                            val alreadyInInbox = byHash.values.any {
+                                SenderMatcher.computeMessageHash(it.address, it.body).startsWith(h.take(8)) ||
+                                    it.body.contains(logItem.messagePreview.take(40))
+                            }
+                            if (!alreadyInInbox && byHash.isEmpty()) {
+                                byHash[h] = SmsInboxMessage(
+                                    address = logItem.senderId,
+                                    body = logItem.messagePreview,
+                                    timestamp = logItem.timestamp
+                                )
+                            }
+                        }
+                    }
+
+                    if (byHash.isEmpty() && entry.messagePreview.isNotBlank()) {
+                        val h = SenderMatcher.computeMessageHash(entry.senderId, entry.messagePreview)
+                        byHash[h] = SmsInboxMessage(
+                            address = entry.senderId,
+                            body = entry.messagePreview,
+                            timestamp = entry.timestamp
+                        )
+                    }
+
+                    byHash.values.sortedBy { it.timestamp }
+                }
+
+                if (collectedMessages.isEmpty()) {
+                    _batchReviewState.value = BatchReviewState(
+                        isVisible = true,
+                        senderLabel = entry.senderId,
+                        isProcessing = false,
+                        statusMessage = "No SMS messages found from ${entry.senderId} since that timestamp."
+                    )
+                    return@launch
+                }
+
+                _batchReviewState.value = _batchReviewState.value.copy(
+                    totalCount = collectedMessages.size,
+                    statusMessage = "Analyzing ${collectedMessages.size} message(s) offline..."
+                )
+
+                val useGpu = settingsState.value.useGpuBackend
+                var discarded = 0
+                val reviewItems = mutableListOf<BatchReviewItem>()
+
+                for ((idx, sms) in collectedMessages.withIndex()) {
+                    val hash = SenderMatcher.computeMessageHash(sms.address, sms.body)
+                    val preview = sms.body.trim().replace(Regex("\\s+"), " ").take(160)
+                    val existing = repository.findTransactionByHash(hash)
+
+                    if (existing != null) {
+                        if (existing.category == TransactionCategory.PENDING ||
+                            existing.category == TransactionCategory.NEEDS_REVIEW
+                        ) {
+                            reviewItems.add(
+                                BatchReviewItem(
+                                    record = existing,
+                                    selectedCategory = TransactionCategory.ME,
+                                    editedAmount = if (existing.amount > 0.0) {
+                                        String.format(Locale.US, "%.2f", existing.amount)
+                                    } else "",
+                                    editedRecipient = existing.recipient,
+                                    note = "Previously awaiting confirmation"
+                                )
+                            )
+                        }
+                        _batchReviewState.value = _batchReviewState.value.copy(
+                            processedCount = idx + 1,
+                            items = reviewItems.toList(),
+                            discardedNonTxnCount = discarded
+                        )
+                        continue
+                    }
+
+                    val outcome = app.slmManager.extractTransaction(
+                        smsSender = sms.address,
+                        smsBody = sms.body,
+                        useGpu = useGpu,
+                        releaseAfterInference = false
+                    )
+
+                    val savedRecord: TransactionRecord?
+                    var note: String? = null
+
+                    when (outcome) {
+                        is SlmExtractionOutcome.Transaction -> {
+                            note = outcome.note
+                            savedRecord = repository.insertTransactionRecord(
+                                TransactionRecord(
+                                    senderId = sms.address,
+                                    rawMessage = sms.body,
+                                    messageHash = hash,
+                                    amount = outcome.data.amount,
+                                    currency = outcome.data.currency,
+                                    recipient = outcome.data.recipient,
+                                    category = TransactionCategory.PENDING,
+                                    timestamp = sms.timestamp
+                                )
+                            )
+                            val formatted = NotificationHelper.formatCurrency(savedRecord.amount, savedRecord.currency)
+                            repository.logActivity(
+                                ActivityLogEntry(
+                                    timestamp = System.currentTimeMillis(),
+                                    source = "BATCH_SYNC",
+                                    senderId = sms.address,
+                                    matchedSenderName = tracked.displayName,
+                                    messagePreview = preview,
+                                    outcome = ActivityOutcome.PROCESSED_TRANSACTION,
+                                    details = "Batch decoded $formatted at ${savedRecord.recipient} -> Awaiting Home/Me selection."
+                                )
+                            )
+                        }
+                        is SlmExtractionOutcome.NotTransaction -> {
+                            discarded++
+                            savedRecord = null
+                            repository.logActivity(
+                                ActivityLogEntry(
+                                    timestamp = System.currentTimeMillis(),
+                                    source = "BATCH_SYNC",
+                                    senderId = sms.address,
+                                    matchedSenderName = tracked.displayName,
+                                    messagePreview = preview,
+                                    outcome = ActivityOutcome.DISCARDED_NON_TRANSACTION,
+                                    details = "Batch AI classified as OTP/Promo/Non-transaction -> Skipped."
+                                )
+                            )
+                        }
+                        is SlmExtractionOutcome.NeedsReview -> {
+                            note = outcome.reason
+                            savedRecord = repository.insertTransactionRecord(
+                                TransactionRecord(
+                                    senderId = sms.address,
+                                    rawMessage = sms.body,
+                                    messageHash = hash,
+                                    amount = 0.0,
+                                    currency = "INR",
+                                    recipient = tracked.displayName,
+                                    category = TransactionCategory.NEEDS_REVIEW,
+                                    timestamp = sms.timestamp
+                                )
+                            )
+                            repository.logActivity(
+                                ActivityLogEntry(
+                                    timestamp = System.currentTimeMillis(),
+                                    source = "BATCH_SYNC",
+                                    senderId = sms.address,
+                                    matchedSenderName = tracked.displayName,
+                                    messagePreview = preview,
+                                    outcome = ActivityOutcome.NEEDS_REVIEW,
+                                    details = "Batch saved for Manual Review (${outcome.reason})."
+                                )
+                            )
+                        }
+                        is SlmExtractionOutcome.ModelMissing -> {
+                            val fallback = TransactionJsonParser.extractTransactionFallback(sms.body)
+                            if (fallback != null) {
+                                note = "Rule parser (no .litertlm model downloaded)"
+                                savedRecord = repository.insertTransactionRecord(
+                                    TransactionRecord(
+                                        senderId = sms.address,
+                                        rawMessage = sms.body,
+                                        messageHash = hash,
+                                        amount = fallback.amount,
+                                        currency = fallback.currency,
+                                        recipient = fallback.recipient,
+                                        category = TransactionCategory.PENDING,
+                                        timestamp = sms.timestamp
+                                    )
+                                )
+                                val formatted = NotificationHelper.formatCurrency(savedRecord.amount, savedRecord.currency)
+                                repository.logActivity(
+                                    ActivityLogEntry(
+                                        timestamp = System.currentTimeMillis(),
+                                        source = "BATCH_SYNC",
+                                        senderId = sms.address,
+                                        matchedSenderName = tracked.displayName,
+                                        messagePreview = preview,
+                                        outcome = ActivityOutcome.PROCESSED_TRANSACTION,
+                                        details = "Batch decoded $formatted at ${savedRecord.recipient} ($note)."
+                                    )
+                                )
+                            } else {
+                                discarded++
+                                savedRecord = null
+                                repository.logActivity(
+                                    ActivityLogEntry(
+                                        timestamp = System.currentTimeMillis(),
+                                        source = "BATCH_SYNC",
+                                        senderId = sms.address,
+                                        matchedSenderName = tracked.displayName,
+                                        messagePreview = preview,
+                                        outcome = ActivityOutcome.DISCARDED_NON_TRANSACTION,
+                                        details = "Batch skipped non-transaction (no .litertlm model)."
+                                    )
+                                )
+                            }
+                        }
+                    }
+
+                    if (savedRecord != null) {
+                        reviewItems.add(
+                            BatchReviewItem(
+                                record = savedRecord,
+                                selectedCategory = TransactionCategory.ME,
+                                editedAmount = if (savedRecord.amount > 0.0) {
+                                    String.format(Locale.US, "%.2f", savedRecord.amount)
+                                } else "",
+                                editedRecipient = savedRecord.recipient,
+                                note = note
+                            )
+                        )
+                    }
+
+                    _batchReviewState.value = _batchReviewState.value.copy(
+                        processedCount = idx + 1,
+                        items = reviewItems.toList(),
+                        discardedNonTxnCount = discarded,
+                        statusMessage = "Analyzed ${idx + 1} of ${collectedMessages.size} message(s)..."
+                    )
+                }
+
+                _batchReviewState.value = _batchReviewState.value.copy(
+                    isProcessing = false,
+                    statusMessage = if (reviewItems.isEmpty()) {
+                        "Analyzed ${collectedMessages.size} message(s) — no financial transactions found ($discarded OTP/promo skipped)."
+                    } else {
+                        "Found ${reviewItems.size} transaction(s) from ${entry.senderId}. Choose Home, Me, or Ignore below."
+                    }
+                )
+            } finally {
+                app.slmManager.releaseEngine()
+            }
+        }
+    }
+
+    fun setBatchItemCategory(recordId: Long, category: TransactionCategory) {
+        _batchReviewState.value = _batchReviewState.value.copy(
+            items = _batchReviewState.value.items.map { item ->
+                if (item.record.id == recordId) item.copy(selectedCategory = category) else item
+            }
+        )
+    }
+
+    fun setBatchItemAmount(recordId: Long, amountText: String) {
+        _batchReviewState.value = _batchReviewState.value.copy(
+            items = _batchReviewState.value.items.map { item ->
+                if (item.record.id == recordId) item.copy(editedAmount = amountText) else item
+            }
+        )
+    }
+
+    fun setBatchItemRecipient(recordId: Long, recipientText: String) {
+        _batchReviewState.value = _batchReviewState.value.copy(
+            items = _batchReviewState.value.items.map { item ->
+                if (item.record.id == recordId) item.copy(editedRecipient = recipientText) else item
+            }
+        )
+    }
+
+    fun setAllBatchCategories(category: TransactionCategory) {
+        _batchReviewState.value = _batchReviewState.value.copy(
+            items = _batchReviewState.value.items.map { it.copy(selectedCategory = category) }
+        )
+    }
+
+    fun saveBatchReviewSelections() {
+        val currentItems = _batchReviewState.value.items
+        viewModelScope.launch {
+            var addedCount = 0
+            var ignoredCount = 0
+            for (item in currentItems) {
+                when (item.selectedCategory) {
+                    TransactionCategory.HOME, TransactionCategory.ME -> {
+                        val parsedAmount = item.editedAmount.replace(",", "").toDoubleOrNull()
+                            ?: item.record.amount
+                        if (parsedAmount > 0.0) {
+                            repository.confirmTransaction(
+                                record = item.record,
+                                newAmount = parsedAmount,
+                                newRecipient = item.editedRecipient,
+                                category = item.selectedCategory
+                            )
+                            addedCount++
+                        }
+                    }
+                    TransactionCategory.IGNORED -> {
+                        repository.ignoreTransaction(item.record)
+                        ignoredCount++
+                    }
+                    else -> Unit
+                }
+            }
+            _batchReviewState.value = BatchReviewState()
+            _snackbarMessage.value = "Added $addedCount transaction(s) to Dashboard" +
+                if (ignoredCount > 0) " ($ignoredCount ignored)" else ""
+        }
+    }
+
+    fun dismissBatchReview() {
+        _batchReviewState.value = BatchReviewState()
     }
 }

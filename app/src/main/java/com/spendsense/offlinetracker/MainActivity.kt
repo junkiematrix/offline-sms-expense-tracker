@@ -53,6 +53,7 @@ import com.spendsense.offlinetracker.data.local.MatchMode
 import com.spendsense.offlinetracker.notifications.NotificationHelper
 import com.spendsense.offlinetracker.sms.EmailAndMessageNotificationListener
 import com.spendsense.offlinetracker.ui.MainViewModel
+import com.spendsense.offlinetracker.ui.components.BatchTransactionReviewSheet
 import com.spendsense.offlinetracker.ui.components.TestSmsParserDialog
 import com.spendsense.offlinetracker.ui.components.TransactionConfirmationSheet
 import com.spendsense.offlinetracker.ui.screens.ActivityLogScreen
@@ -130,6 +131,7 @@ private fun SpendSenseRoot(viewModel: MainViewModel) {
     val modelDownloadState by viewModel.modelDownloadState.collectAsStateWithLifecycle()
     val settingsState by viewModel.settingsState.collectAsStateWithLifecycle()
     val activeConfirmation by viewModel.activeConfirmationRecord.collectAsStateWithLifecycle()
+    val batchReviewState by viewModel.batchReviewState.collectAsStateWithLifecycle()
     val testParserState by viewModel.testParserState.collectAsStateWithLifecycle()
     val snackbarMessage by viewModel.snackbarMessage.collectAsStateWithLifecycle()
 
@@ -292,7 +294,8 @@ private fun SpendSenseRoot(viewModel: MainViewModel) {
                     onClearLogs = viewModel::clearActivityLogs,
                     onQuickTrackSender = { senderId ->
                         viewModel.addManualSender(senderId, senderId, MatchMode.CONTAINS)
-                    }
+                    },
+                    onTrackAndProcessSince = viewModel::trackAndProcessSince
                 )
             }
 
@@ -348,6 +351,18 @@ private fun SpendSenseRoot(viewModel: MainViewModel) {
             onIgnore = {
                 viewModel.ignoreTransaction(record)
             }
+        )
+    }
+
+    if (batchReviewState.isVisible) {
+        BatchTransactionReviewSheet(
+            state = batchReviewState,
+            onSelectCategory = viewModel::setBatchItemCategory,
+            onAmountChange = viewModel::setBatchItemAmount,
+            onRecipientChange = viewModel::setBatchItemRecipient,
+            onSetAllCategory = viewModel::setAllBatchCategories,
+            onSaveAll = viewModel::saveBatchReviewSelections,
+            onDismiss = viewModel::dismissBatchReview
         )
     }
 

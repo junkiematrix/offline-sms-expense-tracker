@@ -215,6 +215,10 @@ class LiteRtSlmManager(
         return parts.ifBlank { message.toString() }
     }
 
+    suspend fun releaseEngine() = withContext(inferenceDispatcher) {
+        releaseEngineInternal()
+    }
+
     private fun releaseEngineInternal() {
         if (engineInitialized && closed.compareAndSet(false, true)) {
             runCatching { engine?.close() }

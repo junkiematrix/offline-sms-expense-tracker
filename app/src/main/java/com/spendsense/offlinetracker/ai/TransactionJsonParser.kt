@@ -75,7 +75,7 @@ Return ONLY raw JSON with "is_transaction": true, the exact numeric "amount", "c
     )
 
     private val RECIPIENT_REGEX = Regex(
-        """\b(?:at|to|towards|merchant|vpa)\s+([A-Za-z0-9 &._'-]{2,40}?)(?:\s+(?:on|via|using|from|for|earned|ref|upi|avl|bal|is|not\s+you)|[.,!]|$)""",
+        """\b(?:at|to|towards|merchant|vpa|for(?!\s+(?:your|my|the|a/c|card|account|upi|rs|inr|\d)))\s+([A-Za-z0-9 &._'-]{2,40}?)(?:\s+(?:on|via|using|from|for|earned|ref|upi|avl|bal|is|not\s+you)|[.,!]|$)""",
         RegexOption.IGNORE_CASE
     )
 

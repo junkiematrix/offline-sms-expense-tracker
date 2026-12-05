@@ -150,4 +150,18 @@ class TransactionJsonParserTest {
         assertEquals("Zomato", extracted.recipient)
         assertEquals("DEBIT", extracted.transactionType)
     }
+
+    @Test
+    fun `extractTransactionFallback extracts Federal Bank FASTag Rs 40 toll SMS`() {
+        val fastagSms =
+            "Rs.40.00 paid for ATTIBELLE on 05-Dec-2026 21:05:00 for KL01CD9886 via Federal Bank FASTag. Bal Rs.1315.00. Call 18002669520 for discrepancy."
+        assertTrue(TransactionJsonParser.looksLikeCompletedTransaction(fastagSms))
+
+        val extracted = TransactionJsonParser.extractTransactionFallback(fastagSms)
+        assertNotNull(extracted)
+        assertEquals(40.00, extracted!!.amount, 0.001)
+        assertEquals("INR", extracted.currency)
+        assertEquals("ATTIBELLE", extracted.recipient)
+        assertEquals("DEBIT", extracted.transactionType)
+    }
 }

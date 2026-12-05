@@ -2,6 +2,8 @@ package com.spendsense.offlinetracker.ui.screens
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -16,6 +18,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Refresh
@@ -61,6 +64,7 @@ fun ActivityLogScreen(
     onScanInboxNow: () -> Unit,
     onClearLogs: () -> Unit,
     onQuickTrackSender: (senderId: String) -> Unit,
+    onTrackAndProcessSince: (ActivityLogEntry) -> Unit,
     modifier: Modifier = Modifier
 ) {
     var selectedFilter by remember { mutableStateOf(ActivityFilter.ALL) }
@@ -229,7 +233,8 @@ fun ActivityLogScreen(
                 ) { entry ->
                     ActivityLogCard(
                         entry = entry,
-                        onQuickTrackSender = { onQuickTrackSender(entry.senderId) }
+                        onQuickTrackSender = { onQuickTrackSender(entry.senderId) },
+                        onTrackAndProcessSince = { onTrackAndProcessSince(entry) }
                     )
                 }
             }
@@ -237,10 +242,12 @@ fun ActivityLogScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ActivityLogCard(
     entry: ActivityLogEntry,
-    onQuickTrackSender: () -> Unit
+    onQuickTrackSender: () -> Unit,
+    onTrackAndProcessSince: () -> Unit
 ) {
     val timeLabel = remember(entry.timestamp) {
         SimpleDateFormat("hh:mm:ss a", Locale.getDefault()).format(Date(entry.timestamp))
@@ -367,14 +374,29 @@ private fun ActivityLogCard(
             if (entry.outcome == ActivityOutcome.IGNORED_SENDER_MISMATCH ||
                 entry.outcome == ActivityOutcome.IGNORED_NO_TRACKED_SENDERS
             ) {
-                FilledTonalButton(
-                    onClick = onQuickTrackSender,
-                    shape = RoundedCornerShape(14.dp),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Track '${entry.senderId}'")
+                    FilledTonalButton(
+                        onClick = onQuickTrackSender,
+                        shape = RoundedCornerShape(14.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                    ) {
+                        Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Track '${entry.senderId}'")
+                    }
+
+                    Button(
+                        onClick = onTrackAndProcessSince,
+                        shape = RoundedCornerShape(14.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                    ) {
+                        Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Track & Process Since")
+                    }
                 }
             }
         }

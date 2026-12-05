@@ -36,6 +36,21 @@ class ExpenseRepository(
         activityLogDao.clearAll()
     }
 
+    suspend fun logActivity(entry: ActivityLogEntry): Long = activityLogDao.insert(entry)
+
+    suspend fun getActivityLogsBySenderSince(
+        senderId: String,
+        sinceTimestamp: Long
+    ): List<ActivityLogEntry> = activityLogDao.getBySenderSince(senderId, sinceTimestamp)
+
+    suspend fun findTransactionByHash(messageHash: String): TransactionRecord? =
+        transactionDao.findByMessageHash(messageHash)
+
+    suspend fun insertTransactionRecord(record: TransactionRecord): TransactionRecord {
+        val insertedId = transactionDao.insert(record)
+        return record.copy(id = insertedId)
+    }
+
     fun observeTransactionById(id: Long): Flow<TransactionRecord?> =
         transactionDao.observeById(id)
 
@@ -60,6 +75,32 @@ class ExpenseRepository(
             )
         )
         return true
+    }
+
+    suspend fun ensureSenderActive(
+        pattern: String,
+        displayName: String = pattern,
+        matchMode: MatchMode = MatchMode.CONTAINS
+    ): TrackedSender? {
+        val cleanPattern = pattern.trim()
+        if (cleanPattern.isEmpty()) return null
+        val existing = senderDao.findByPattern(cleanPattern)
+        if (existing != null) {
+            if (!existing.isActive) {
+                val reactivated = existing.copy(isActive = true)
+                senderDao.update(reactivated)
+                return reactivated
+            }
+            return existing
+        }
+        val toInsert = TrackedSender(
+            senderPattern = cleanPattern,
+            displayName = displayName.trim().ifBlank { cleanPattern },
+            matchMode = matchMode,
+            isActive = true
+        )
+        val id = senderDao.insert(toInsert)
+        return toInsert.copy(id = id)
     }
 
     suspend fun addSendersBatch(patterns: List<String>) {
