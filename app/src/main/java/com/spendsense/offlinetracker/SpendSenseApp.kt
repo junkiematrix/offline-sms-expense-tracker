@@ -42,7 +42,7 @@ class SpendSenseApp : Application() {
         database = AppDatabase.getInstance(this)
         preferences = AppPreferences(this)
         modelDownloadManager = ModelDownloadManager(this, preferences)
-        slmManager = LiteRtSlmManager(modelDownloadManager)
+        slmManager = LiteRtSlmManager(modelDownloadManager, cacheDir)
         smsInboxReader = SmsInboxReader(this)
         smsInboxSyncManager = SmsInboxSyncManager(
             context = this,
@@ -67,5 +67,12 @@ class SpendSenseApp : Application() {
         )
 
         BackgroundSmsSyncWorker.schedule(this)
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= TRIM_MEMORY_RUNNING_LOW) {
+            slmManager.releaseEngineAsync()
+        }
     }
 }

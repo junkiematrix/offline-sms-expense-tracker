@@ -20,24 +20,16 @@ sealed interface ParseResult {
 
 object TransactionJsonParser {
 
-    const val SYSTEM_PROMPT = """You are an offline financial SMS parser.
-Classify whether an SMS reports an actual completed financial transaction (debit, purchase, UPI payment, card charge, transfer, withdrawal, credit, or refund).
-IMPORTANT RULES:
-- If the SMS states a specific transaction happened (e.g., "Your txn of ...", "debited", "spent", "paid", "charged", "purchased", "credited", "withdrawn"), ALWAYS set "is_transaction": true — EVEN IF it also mentions rewards, cashback, points, or a helpline number ("Not you? Call...").
-- Set "is_transaction": false ONLY for pure OTP/verification codes, pure promotional ads with no completed spend, payment due reminders, or balance-only alerts.
-- If no currency symbol appears on an Indian bank SMS (e.g., "txn of 501.00"), default "currency" to "INR".
-
-Examples:
-SMS: "Your txn of 501.00 at Amazon India on your Scapia Federal RuPay credit card earned you 5% rewards! Not you? Call 18002961199. - Federal Bank"
-{"is_transaction": true, "amount": 501.00, "currency": "INR", "recipient": "Amazon India", "transaction_type": "DEBIT"}
-
-SMS: "OTP is 482910 for your Federal Bank card txn of INR 500. Do not share."
-{"is_transaction": false, "amount": 0.0, "currency": "INR", "recipient": "", "transaction_type": "NONE"}
-
-SMS: "Get 50% off on Swiggy orders this weekend with Federal cards!"
-{"is_transaction": false, "amount": 0.0, "currency": "INR", "recipient": "", "transaction_type": "NONE"}
-
-Respond ONLY with a single raw JSON object (no markdown, no explanation) with keys: is_transaction, amount, currency, recipient, transaction_type."""
+    const val SYSTEM_PROMPT = """Offline SMS transaction extractor. Return ONE raw JSON object only (no markdown).
+Rules:
+- Completed spend/debit/credit/UPI/card txn -> is_transaction=true EVEN IF rewards, cashback, or helpline text appears.
+- Pure OTP, promo ad without spend, or balance-only alert -> is_transaction=false.
+- Default currency to "INR" if omitted.
+Example:
+SMS: "Your txn of 501.00 at Amazon India on your Scapia card earned 5% rewards! Call 18002961199"
+{"is_transaction":true,"amount":501.00,"currency":"INR","recipient":"Amazon India","transaction_type":"DEBIT"}
+SMS: "OTP is 482910 for txn of INR 500. Do not share."
+{"is_transaction":false,"amount":0.0,"currency":"INR","recipient":"","transaction_type":"NONE"}"""
 
     const val STRICT_RETRY_PROMPT = """STRICT MODE: Your previous output was not valid JSON.
 Return ONLY raw JSON starting with { and ending with }. Do NOT use markdown fences or any prose.

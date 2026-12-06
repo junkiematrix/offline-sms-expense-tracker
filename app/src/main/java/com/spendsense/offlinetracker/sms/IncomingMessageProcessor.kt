@@ -5,6 +5,7 @@ import com.spendsense.offlinetracker.data.local.ActivityLogEntry
 import com.spendsense.offlinetracker.data.local.ActivityOutcome
 import com.spendsense.offlinetracker.data.local.TrackedSenderDao
 import com.spendsense.offlinetracker.data.local.TransactionDao
+import com.spendsense.offlinetracker.domain.MessageDeduplicator
 import com.spendsense.offlinetracker.domain.SenderMatcher
 
 enum class IntakeDecision {
@@ -96,17 +97,15 @@ class IncomingMessageProcessor(
         }
 
         val hash = SenderMatcher.computeMessageHash(cleanSender, cleanBody)
-        val isDuplicate = if (source == "INBOX_SYNC" || source == "EMAIL_NOTIF" || source == "RCS_NOTIF") {
-            transactionDao.countByMessageHash(hash) > 0
-        } else {
+        val dbDuplicate = transactionDao.countByMessageHash(hash) > 0 ||
             transactionDao.countRecentDuplicate(
                 senderId = cleanSender,
                 messageHash = hash,
                 sinceTimestamp = timestamp - DEDUP_WINDOW_MS
             ) > 0
-        }
+        val inFlightDuplicate = dbDuplicate || !MessageDeduplicator.tryAcquire(hash, windowMs = DEDUP_WINDOW_MS)
 
-        if (isDuplicate) {
+        if (inFlightDuplicate) {
             activityLogDao.insert(
                 ActivityLogEntry(
                     timestamp = timestamp,
@@ -115,7 +114,7 @@ class IncomingMessageProcessor(
                     matchedSenderName = matched.displayName,
                     messagePreview = preview,
                     outcome = ActivityOutcome.IGNORED_DUPLICATE,
-                    details = "Ignored ($source): Duplicate message already processed."
+                    details = "Ignored ($source): Duplicate message already queued or processed."
                 )
             )
             return IntakeResult(IntakeDecision.IGNORED_DUPLICATE, matched.displayName)
@@ -138,6 +137,6 @@ class IncomingMessageProcessor(
     }
 
     companion object {
-        private const val DEDUP_WINDOW_MS = 60_000L
+        private const val DEDUP_WINDOW_MS = 120_000L
     }
 }

@@ -34,7 +34,18 @@ object SenderMatcher {
     }
 
     fun computeMessageHash(senderId: String, rawBody: String): String {
-        val normalizedInput = "${normalize(senderId)}|${rawBody.trim().replace(Regex("\\s+"), " ")}"
+        val cleanSender = normalize(senderId)
+        var body = rawBody.trim()
+        if (cleanSender.isNotEmpty()) {
+            // Strip notification title prefixes such as "TX-FEDSCP-S — " or "TX-FEDSCP-S: "
+            val prefixRegex = Regex(
+                "^${Regex.escape(cleanSender)}\\s*[—\\-:|]+\\s*",
+                RegexOption.IGNORE_CASE
+            )
+            body = body.replace(prefixRegex, "")
+        }
+        val normalizedBody = body.trim().replace(Regex("\\s+"), " ").lowercase()
+        val normalizedInput = "$cleanSender|$normalizedBody"
         val digest = MessageDigest.getInstance("SHA-256")
             .digest(normalizedInput.toByteArray(Charsets.UTF_8))
         return digest.joinToString("") { "%02x".format(it) }

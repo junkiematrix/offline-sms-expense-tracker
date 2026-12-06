@@ -86,7 +86,7 @@ class SmsExtractionWorker(
             smsSender = senderId,
             smsBody = rawBody,
             useGpu = useGpu,
-            releaseAfterInference = true
+            releaseAfterInference = false
         )
 
         val recordToSave: TransactionRecord? = when (outcome) {
@@ -172,6 +172,30 @@ class SmsExtractionWorker(
         }
 
         if (recordToSave != null) {
+            if (deduplicate) {
+                val exactExists = dao.countByMessageHash(messageHash) > 0
+                val similarExists = recordToSave.amount > 0.0 && dao.countRecentSimilarTransaction(
+                    amount = recordToSave.amount,
+                    recipient = recordToSave.recipient,
+                    sinceTimestamp = timestamp - DEDUP_WINDOW_MS
+                ) > 0
+                if (exactExists || similarExists) {
+                    val formatted = NotificationHelper.formatCurrency(recordToSave.amount, recordToSave.currency)
+                    logDao.insert(
+                        ActivityLogEntry(
+                            timestamp = System.currentTimeMillis(),
+                            source = source,
+                            senderId = senderId,
+                            matchedSenderName = displayName,
+                            messagePreview = preview,
+                            outcome = ActivityOutcome.IGNORED_DUPLICATE,
+                            details = "Ignored duplicate transaction ($formatted at ${recordToSave.recipient}) already recorded."
+                        )
+                    )
+                    return Result.success()
+                }
+            }
+
             val insertedId = dao.insert(recordToSave)
             val saved = recordToSave.copy(id = insertedId)
             NotificationHelper.showTransactionReadyNotification(
@@ -230,7 +254,7 @@ class SmsExtractionWorker(
         const val KEY_DEDUPLICATE = "deduplicate"
         const val KEY_SOURCE = "source"
         const val KEY_RESULT_TRANSACTION_ID = "result_transaction_id"
-        private const val DEDUP_WINDOW_MS = 60_000L
+        private const val DEDUP_WINDOW_MS = 120_000L
         private const val FOREGROUND_NOTIFICATION_ID = 9001
 
         fun enqueue(

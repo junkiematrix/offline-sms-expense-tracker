@@ -74,4 +74,18 @@ class SenderMatcherTest {
         assertEquals(h1, h2)
         assertNotEquals(h1, h3)
     }
+
+    @Test
+    fun `message hash strips notification sender prefix so SMS and RCS match`() {
+        val smsHash = SenderMatcher.computeMessageHash(
+            "TX-FEDSCP-S",
+            "Your txn of ₹722.00 at Swiggy on your Scapia Federal RuPay credit card earned you 5% rewards!"
+        )
+        val rcsNotifHash = SenderMatcher.computeMessageHash(
+            "TX-FEDSCP-S",
+            "TX-FEDSCP-S — Your txn of ₹722.00 at Swiggy on your Scapia Federal RuPay credit card earned you 5% rewards!"
+        )
+
+        assertEquals(smsHash, rcsNotifHash)
+    }
 }

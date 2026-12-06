@@ -37,10 +37,10 @@ class EmailAndMessageNotificationListener : NotificationListenerService() {
         val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim().orEmpty()
         val subText = extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString()?.trim().orEmpty()
 
-        val body = listOf(title, bigText.ifBlank { text }).filter { it.isNotBlank() }.joinToString(" — ")
-        if (body.isBlank() || title.isBlank()) return
+        val rawContent = bigText.ifBlank { text }.ifBlank { title }
+        if (rawContent.isBlank() || title.isBlank()) return
 
-        val lowerBody = body.lowercase()
+        val lowerBody = "$title $rawContent".lowercase()
         val looksFinancial = FINANCIAL_HINTS.any { lowerBody.contains(it) }
 
         val app = applicationContext as SpendSenseApp
@@ -75,7 +75,7 @@ class EmailAndMessageNotificationListener : NotificationListenerService() {
             )
             processor.process(
                 senderId = title,
-                body = body,
+                body = rawContent,
                 timestamp = ts,
                 source = sourceLabel,
                 secondarySenderHint = subText,

@@ -14,6 +14,8 @@ import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 sealed interface SlmExtractionOutcome {
@@ -29,14 +31,17 @@ sealed interface SlmExtractionOutcome {
 
 /**
  * Single owner of LiteRT-LM Engine and Conversation AutoCloseable lifecycle.
- * Strictly initializes Engine on a dedicated single-thread background executor
- * and guarantees close() is called at most once and never on a failed initialization.
+ * - Initializes Engine strictly on a single-thread background executor.
+ * - Uses disk cacheDir + 512-token KV budget + multi-thread CPU backend for low latency.
+ * - Keeps Engine warm across consecutive messages and auto-closes after 2 minutes of idle
+ *   (or immediately on low-memory trim callbacks) to prevent OOM on mid-range devices.
  */
 class LiteRtSlmManager(
-    private val modelDownloadManager: ModelDownloadManager
+    private val modelDownloadManager: ModelDownloadManager,
+    private val cacheRootDir: File? = null
 ) : AutoCloseable {
 
-    private val inferenceExecutor = Executors.newSingleThreadExecutor { runnable ->
+    private val inferenceExecutor = Executors.newSingleThreadScheduledExecutor { runnable ->
         Thread(runnable, "LiteRtLmInferenceThread").apply { isDaemon = true }
     }
     private val inferenceDispatcher = inferenceExecutor.asCoroutineDispatcher()
@@ -46,13 +51,15 @@ class LiteRtSlmManager(
     private var loadedUseGpu: Boolean? = null
     private var engineInitialized = false
     private val closed = AtomicBoolean(false)
+    private var pendingIdleRelease: ScheduledFuture<*>? = null
 
     suspend fun extractTransaction(
         smsSender: String,
         smsBody: String,
         useGpu: Boolean,
-        releaseAfterInference: Boolean = true
+        releaseAfterInference: Boolean = false
     ): SlmExtractionOutcome = withContext(inferenceDispatcher) {
+        cancelScheduledIdleRelease()
         val modelFile = modelDownloadManager.findReadyModelFile()
             ?: return@withContext SlmExtractionOutcome.ModelMissing
 
@@ -72,7 +79,7 @@ class LiteRtSlmManager(
             )
             conversation = activeEngine.createConversation(convConfig)
 
-            val prompt = "Sender: $smsSender\nSMS: $smsBody\nExtract transaction JSON:"
+            val prompt = "Sender: $smsSender\nSMS: $smsBody\nJSON:"
             val firstResponse = extractText(conversation.sendMessage(prompt))
             when (val firstParse = TransactionJsonParser.parse(firstResponse)) {
                 is ParseResult.Success -> {
@@ -82,7 +89,6 @@ class LiteRtSlmManager(
                     if (!TransactionJsonParser.looksLikeCompletedTransaction(smsBody)) {
                         return@withContext SlmExtractionOutcome.NotTransaction
                     }
-                    // Guard against small-SLM false negatives on alerts mentioning rewards/helplines
                     val correctionResponse = extractText(
                         conversation.sendMessage(TransactionJsonParser.MISCLASSIFIED_TXN_RETRY_PROMPT)
                     )
@@ -106,7 +112,6 @@ class LiteRtSlmManager(
                     }
                 }
                 is ParseResult.Malformed -> {
-                    // Retry once with stricter JSON prompt
                     val retryResponse = extractText(
                         conversation.sendMessage(TransactionJsonParser.STRICT_RETRY_PROMPT)
                     )
@@ -148,6 +153,8 @@ class LiteRtSlmManager(
             runCatching { conversation?.close() }
             if (releaseAfterInference) {
                 releaseEngineInternal()
+            } else {
+                scheduleIdleRelease()
             }
         }
     }
@@ -165,15 +172,15 @@ class LiteRtSlmManager(
         releaseEngineInternal()
         closed.set(false)
 
-        val backend = if (useGpu) Backend.GPU() else Backend.CPU()
+        val optimalCpuThreads = Runtime.getRuntime().availableProcessors().coerceIn(2, 4)
+        val backend = if (useGpu) Backend.GPU() else Backend.CPU(threadCount = optimalCpuThreads)
         return try {
             initEngineWithBackend(modelFile, backend).also {
                 loadedUseGpu = useGpu
             }
         } catch (gpuErr: Exception) {
             if (useGpu) {
-                // Fallback cleanly to CPU if GPU delegation fails on device
-                initEngineWithBackend(modelFile, Backend.CPU()).also {
+                initEngineWithBackend(modelFile, Backend.CPU(threadCount = optimalCpuThreads)).also {
                     loadedUseGpu = false
                 }
             } else {
@@ -183,15 +190,16 @@ class LiteRtSlmManager(
     }
 
     private fun initEngineWithBackend(modelFile: File, backend: Backend): Engine {
+        val cacheDirPath = cacheRootDir?.let { File(it, "litertlm_cache").apply { mkdirs() }.absolutePath }
         val config = EngineConfig(
             modelPath = modelFile.absolutePath,
             backend = backend,
-            maxNumTokens = 2048
+            maxNumTokens = 512,
+            cacheDir = cacheDirPath
         )
         val candidate = Engine(config)
         var initialized = false
         try {
-            // Must execute on background single-thread executor
             candidate.initialize()
             initialized = true
             engine = candidate
@@ -199,7 +207,6 @@ class LiteRtSlmManager(
             loadedModelPath = modelFile.absolutePath
             return candidate
         } finally {
-            // Never call close() on a failed initialization
             if (!initialized) {
                 engine = null
                 engineInitialized = false
@@ -215,7 +222,30 @@ class LiteRtSlmManager(
         return parts.ifBlank { message.toString() }
     }
 
+    private fun scheduleIdleRelease() {
+        cancelScheduledIdleRelease()
+        if (!inferenceExecutor.isShutdown) {
+            pendingIdleRelease = inferenceExecutor.schedule(
+                { releaseEngineInternal() },
+                IDLE_RELEASE_SECONDS,
+                TimeUnit.SECONDS
+            )
+        }
+    }
+
+    private fun cancelScheduledIdleRelease() {
+        pendingIdleRelease?.cancel(false)
+        pendingIdleRelease = null
+    }
+
+    fun releaseEngineAsync() {
+        if (!inferenceExecutor.isShutdown) {
+            inferenceExecutor.execute { releaseEngineInternal() }
+        }
+    }
+
     suspend fun releaseEngine() = withContext(inferenceDispatcher) {
+        cancelScheduledIdleRelease()
         releaseEngineInternal()
     }
 
@@ -230,7 +260,16 @@ class LiteRtSlmManager(
     }
 
     override fun close() {
-        releaseEngineInternal()
-        inferenceExecutor.shutdownNow()
+        cancelScheduledIdleRelease()
+        if (!inferenceExecutor.isShutdown) {
+            runCatching {
+                inferenceExecutor.submit { releaseEngineInternal() }.get(2, TimeUnit.SECONDS)
+            }
+            inferenceExecutor.shutdownNow()
+        }
+    }
+
+    companion object {
+        private const val IDLE_RELEASE_SECONDS = 120L
     }
 }

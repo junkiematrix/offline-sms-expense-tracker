@@ -10,6 +10,7 @@ import com.spendsense.offlinetracker.data.local.TrackedSenderDao
 import com.spendsense.offlinetracker.data.local.TransactionCategory
 import com.spendsense.offlinetracker.data.local.TransactionDao
 import com.spendsense.offlinetracker.data.local.TransactionRecord
+import com.spendsense.offlinetracker.domain.MessageDeduplicator
 import com.spendsense.offlinetracker.domain.SenderMatcher
 import com.spendsense.offlinetracker.domain.SpendingAnalytics
 import com.spendsense.offlinetracker.notifications.NotificationHelper
@@ -43,6 +44,7 @@ class IncomingMessagePipelineTest {
 
     @Before
     fun setup() {
+        MessageDeduplicator.clearForTesting()
         senderDao = InMemoryTrackedSenderDao()
         transactionDao = InMemoryTransactionDao()
         activityLogDao = InMemoryActivityLogDao()
@@ -223,6 +225,35 @@ class IncomingMessagePipelineTest {
         assertEquals(1, enqueuedJobs.size)
         assertEquals("EMAIL_NOTIF", enqueuedJobs.single().source)
     }
+
+    @Test
+    fun `in-flight SMS blocks simultaneous RCS notification for exact same 722 Swiggy txn`() = runBlocking {
+        senderDao.insert(TrackedSender(senderPattern = "TX-FEDSCP-S", displayName = "TX-FEDSCP-S"))
+        val now = System.currentTimeMillis()
+        val body =
+            "Your txn of ₹722.00 at Swiggy on your Scapia Federal RuPay credit card earned you 5% rewards! Not you? Call 18002961199. - Federal Bank"
+        val processor = createProcessor()
+
+        // 1. SMS_RECEIVER arrives first (before worker inserts into TransactionDao)
+        val smsRes = processor.process(
+            senderId = "TX-FEDSCP-S",
+            body = body,
+            timestamp = now,
+            source = "SMS_RECEIVER"
+        )
+        assertEquals(IntakeDecision.QUEUED, smsRes.decision)
+
+        // 2. RCS_NOTIF arrives 10s later while SMS worker is still in-flight
+        val rcsRes = processor.process(
+            senderId = "TX-FEDSCP-S",
+            body = "TX-FEDSCP-S — $body",
+            timestamp = now + 10_000L,
+            source = "RCS_NOTIF"
+        )
+        assertEquals(IntakeDecision.IGNORED_DUPLICATE, rcsRes.decision)
+        assertEquals(1, enqueuedJobs.size)
+        assertEquals(ActivityOutcome.IGNORED_DUPLICATE, activityLogDao.entries.last().outcome)
+    }
 }
 
 private class InMemoryTrackedSenderDao : TrackedSenderDao {
@@ -301,6 +332,16 @@ private class InMemoryTransactionDao : TransactionDao {
 
     override suspend fun findByMessageHash(messageHash: String): TransactionRecord? =
         items.firstOrNull { it.messageHash == messageHash }
+
+    override suspend fun countRecentSimilarTransaction(
+        amount: Double,
+        recipient: String,
+        sinceTimestamp: Long
+    ): Int = items.count {
+        kotlin.math.abs(it.amount - amount) < 0.01 &&
+            it.recipient.trim().equals(recipient.trim(), ignoreCase = true) &&
+            it.timestamp >= sinceTimestamp
+    }
 
     override suspend fun getUnsyncedConfirmed(): List<TransactionRecord> =
         items.filter { (it.category == TransactionCategory.HOME || it.category == TransactionCategory.ME) && !it.isSyncedToCloud }

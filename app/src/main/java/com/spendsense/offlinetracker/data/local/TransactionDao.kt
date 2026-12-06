@@ -55,6 +55,18 @@ interface TransactionDao {
     suspend fun findByMessageHash(messageHash: String): TransactionRecord?
 
     @Query(
+        "SELECT COUNT(*) FROM transaction_records " +
+            "WHERE ABS(amount - :amount) < 0.01 " +
+            "AND LOWER(TRIM(recipient)) = LOWER(TRIM(:recipient)) " +
+            "AND timestamp >= :sinceTimestamp"
+    )
+    suspend fun countRecentSimilarTransaction(
+        amount: Double,
+        recipient: String,
+        sinceTimestamp: Long
+    ): Int
+
+    @Query(
         "SELECT * FROM transaction_records " +
             "WHERE category IN ('HOME', 'ME') AND isSyncedToCloud = 0"
     )
