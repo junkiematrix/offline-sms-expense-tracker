@@ -164,8 +164,7 @@ object SpendingAnalytics {
                 percent = pct,
                 transactionCount = items.size,
                 isDefault = configured?.isDefault
-                    ?: (name.equals(TransactionCategory.TAG_HOME, ignoreCase = true) ||
-                        name.equals(TransactionCategory.TAG_ME, ignoreCase = true))
+                    ?: name.equals(TransactionCategory.TAG_ME, ignoreCase = true)
             )
         }.sortedWith(
             compareByDescending<TagSpend> { it.amount > 0.0 }

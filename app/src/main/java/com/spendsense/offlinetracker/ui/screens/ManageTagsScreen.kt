@@ -89,7 +89,7 @@ fun ManageTagsScreen(
                         )
                     }
                     Text(
-                        text = "Configure additional spending tags beyond Home and Me (e.g., Mom, Dad, Travel). All tags become available on incoming transaction notifications and Dashboard analytics.",
+                        text = "Configure your spending tags beyond Me (e.g. Home, Mom, Dad, Travel). All tags appear on incoming transaction notifications and Dashboard analytics.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -194,9 +194,9 @@ fun ManageTagsScreen(
                         )
                         Text(
                             text = if (tag.isDefault) {
-                                "Default built-in tag"
+                                "Default tag (required)"
                             } else {
-                                "Custom tag • Existing records keep label if removed"
+                                "Preset / custom tag • Removable (existing records keep label)"
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant

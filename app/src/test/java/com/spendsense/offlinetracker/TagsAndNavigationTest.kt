@@ -50,15 +50,23 @@ class TagsAndNavigationTest {
     }
 
     @Test
-    fun `default tags Home and Me are seeded and protected from deletion`() = runBlocking {
+    fun `only Me is default while Home is a removable preset that stays deleted`() = runBlocking {
         repository.ensureDefaultTags()
         val tags = repository.observeTags().first()
         assertEquals(2, tags.size)
-        assertEquals(listOf("Home", "Me"), tags.map { it.name })
+        assertEquals(listOf("Me", "Home"), tags.map { it.name })
 
+        val meTag = tags.first { it.name == "Me" }
         val homeTag = tags.first { it.name == "Home" }
-        assertFalse(repository.deleteTag(homeTag))
-        assertEquals(2, repository.observeTags().first().size)
+        assertTrue(meTag.isDefault)
+        assertFalse(homeTag.isDefault)
+
+        // Default Me cannot be removed
+        assertFalse(repository.deleteTag(meTag))
+        // Preset Home CAN be removed and does not get re-seeded after deletion
+        assertTrue(repository.deleteTag(homeTag))
+        repository.ensureDefaultTags()
+        assertEquals(listOf("Me"), repository.observeTags().first().map { it.name })
     }
 
     @Test
@@ -77,11 +85,11 @@ class TagsAndNavigationTest {
         assertTrue(reservedRes is TagAddResult.Error)
 
         val allNames = repository.observeTags().first().map { it.name }
-        assertEquals(listOf("Home", "Me", "Mom", "Dad"), allNames)
+        assertEquals(listOf("Me", "Home", "Mom", "Dad"), allNames)
 
         val momTag = (momRes as TagAddResult.Added).tag
         assertTrue(repository.deleteTag(momTag))
-        assertEquals(listOf("Home", "Me", "Dad"), repository.observeTags().first().map { it.name })
+        assertEquals(listOf("Me", "Home", "Dad"), repository.observeTags().first().map { it.name })
     }
 
     @Test

@@ -5,10 +5,6 @@ import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Label
 import androidx.compose.material.icons.rounded.Analytics
@@ -17,6 +13,7 @@ import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Sms
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.unit.IntOffset
 import androidx.navigation.NavBackStackEntry
 
 enum class AppDestination(
@@ -43,9 +40,10 @@ enum class AppDestination(
 }
 
 object NavigationTransitions {
-    private val EmphasizedEasing = CubicBezierEasing(0.2f, 0f, 0f, 1f)
-    private const val DURATION_MS = 300
-    private const val FADE_DURATION_MS = 220
+    // Crisp cubic deceleration curve for modern edge-to-edge horizontal wipe
+    private val WipeEasing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
+    private const val WIPE_DURATION_MS = 280
+    private val SlideSpec = tween<IntOffset>(durationMillis = WIPE_DURATION_MS, easing = WipeEasing)
 
     fun routeOrder(route: String?): Int = AppDestination.fromRoute(route).orderIndex
 
@@ -55,47 +53,36 @@ object NavigationTransitions {
     fun enterTransition(
         scope: AnimatedContentTransitionScope<NavBackStackEntry>
     ): EnterTransition {
-        val from = scope.initialState.destination.route
-        val to = scope.targetState.destination.route
-        val forward = isForward(from, to)
-        val slideOffset = if (to == AppDestination.TAGS.route) 3 else 5
-
+        val forward = isForward(
+            scope.initialState.destination.route,
+            scope.targetState.destination.route
+        )
         return scope.slideIntoContainer(
             towards = if (forward) {
                 AnimatedContentTransitionScope.SlideDirection.Start
             } else {
                 AnimatedContentTransitionScope.SlideDirection.End
             },
-            animationSpec = tween(durationMillis = DURATION_MS, easing = EmphasizedEasing),
-            initialOffset = { fullWidth -> fullWidth / slideOffset }
-        ) + fadeIn(
-            animationSpec = tween(durationMillis = DURATION_MS)
-        ) + scaleIn(
-            initialScale = 0.97f,
-            animationSpec = tween(durationMillis = DURATION_MS, easing = EmphasizedEasing)
+            animationSpec = SlideSpec,
+            initialOffset = { fullWidth -> fullWidth }
         )
     }
 
     fun exitTransition(
         scope: AnimatedContentTransitionScope<NavBackStackEntry>
     ): ExitTransition {
-        val from = scope.initialState.destination.route
-        val to = scope.targetState.destination.route
-        val forward = isForward(from, to)
-
+        val forward = isForward(
+            scope.initialState.destination.route,
+            scope.targetState.destination.route
+        )
         return scope.slideOutOfContainer(
             towards = if (forward) {
                 AnimatedContentTransitionScope.SlideDirection.Start
             } else {
                 AnimatedContentTransitionScope.SlideDirection.End
             },
-            animationSpec = tween(durationMillis = DURATION_MS, easing = EmphasizedEasing),
-            targetOffset = { fullWidth -> fullWidth / 6 }
-        ) + fadeOut(
-            animationSpec = tween(durationMillis = FADE_DURATION_MS)
-        ) + scaleOut(
-            targetScale = 0.98f,
-            animationSpec = tween(durationMillis = DURATION_MS, easing = EmphasizedEasing)
+            animationSpec = SlideSpec,
+            targetOffset = { fullWidth -> fullWidth / 3 }
         )
     }
 
@@ -104,31 +91,18 @@ object NavigationTransitions {
     ): EnterTransition {
         return scope.slideIntoContainer(
             towards = AnimatedContentTransitionScope.SlideDirection.End,
-            animationSpec = tween(durationMillis = DURATION_MS, easing = EmphasizedEasing),
-            initialOffset = { fullWidth -> fullWidth / 5 }
-        ) + fadeIn(
-            animationSpec = tween(durationMillis = DURATION_MS)
-        ) + scaleIn(
-            initialScale = 0.97f,
-            animationSpec = tween(durationMillis = DURATION_MS, easing = EmphasizedEasing)
+            animationSpec = SlideSpec,
+            initialOffset = { fullWidth -> fullWidth / 3 }
         )
     }
 
     fun popExitTransition(
         scope: AnimatedContentTransitionScope<NavBackStackEntry>
     ): ExitTransition {
-        val from = scope.initialState.destination.route
-        val slideOffset = if (from == AppDestination.TAGS.route) 2 else 4
-
         return scope.slideOutOfContainer(
             towards = AnimatedContentTransitionScope.SlideDirection.End,
-            animationSpec = tween(durationMillis = DURATION_MS, easing = EmphasizedEasing),
-            targetOffset = { fullWidth -> fullWidth / slideOffset }
-        ) + fadeOut(
-            animationSpec = tween(durationMillis = FADE_DURATION_MS)
-        ) + scaleOut(
-            targetScale = 0.96f,
-            animationSpec = tween(durationMillis = DURATION_MS, easing = EmphasizedEasing)
+            animationSpec = SlideSpec,
+            targetOffset = { fullWidth -> fullWidth }
         )
     }
 }

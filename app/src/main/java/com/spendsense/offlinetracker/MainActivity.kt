@@ -13,11 +13,12 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -26,6 +27,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
@@ -207,17 +209,16 @@ private fun SpendSenseRoot(viewModel: MainViewModel) {
                 title = {
                     AnimatedContent(
                         targetState = currentDestination.title,
+                        transitionSpec = {
+                            fadeIn() togetherWith fadeOut()
+                        },
                         label = "topBarTitle"
                     ) { title ->
                         Text(title)
                     }
                 },
                 navigationIcon = {
-                    AnimatedVisibility(
-                        visible = !currentDestination.showInBottomBar,
-                        enter = fadeIn(),
-                        exit = fadeOut()
-                    ) {
+                    if (!currentDestination.showInBottomBar) {
                         IconButton(onClick = { navController.popBackStack() }) {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
@@ -230,28 +231,26 @@ private fun SpendSenseRoot(viewModel: MainViewModel) {
         },
         snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
         bottomBar = {
-            AnimatedVisibility(
-                visible = currentDestination.showInBottomBar,
-                enter = expandVertically() + fadeIn(),
-                exit = shrinkVertically() + fadeOut()
-            ) {
-                NavigationBar {
-                    AppDestination.bottomBarDestinations.forEach { dest ->
-                        NavigationBarItem(
-                            selected = currentRoute == dest.route,
-                            onClick = {
-                                if (currentRoute != dest.route) {
-                                    navController.navigate(dest.route) {
-                                        popUpTo(AppDestination.DASHBOARD.route) { saveState = true }
-                                        launchSingleTop = true
-                                        restoreState = true
-                                    }
+            NavigationBar {
+                AppDestination.bottomBarDestinations.forEach { dest ->
+                    val selected = currentRoute == dest.route ||
+                        (dest == AppDestination.SETTINGS && currentRoute == AppDestination.TAGS.route)
+                    NavigationBarItem(
+                        selected = selected,
+                        onClick = {
+                            if (currentRoute == AppDestination.TAGS.route && dest == AppDestination.SETTINGS) {
+                                navController.popBackStack()
+                            } else if (currentRoute != dest.route) {
+                                navController.navigate(dest.route) {
+                                    popUpTo(AppDestination.DASHBOARD.route) { saveState = true }
+                                    launchSingleTop = true
+                                    restoreState = true
                                 }
-                            },
-                            icon = { Icon(dest.icon, contentDescription = dest.label) },
-                            label = { Text(dest.label) }
-                        )
-                    }
+                            }
+                        },
+                        icon = { Icon(dest.icon, contentDescription = dest.label) },
+                        label = { Text(dest.label) }
+                    )
                 }
             }
         }
@@ -259,37 +258,42 @@ private fun SpendSenseRoot(viewModel: MainViewModel) {
         NavHost(
             navController = navController,
             startDestination = AppDestination.DASHBOARD.route,
-            modifier = Modifier.padding(innerPadding),
+            modifier = Modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.background)
+                .padding(innerPadding),
             enterTransition = { NavigationTransitions.enterTransition(this) },
             exitTransition = { NavigationTransitions.exitTransition(this) },
             popEnterTransition = { NavigationTransitions.popEnterTransition(this) },
             popExitTransition = { NavigationTransitions.popExitTransition(this) }
         ) {
             composable(AppDestination.DASHBOARD.route) {
-                DashboardScreen(
-                    summary = summary,
-                    tags = tags,
-                    filterState = filterState,
-                    pendingTransactions = pendingTransactions,
-                    onSelectTimeframe = viewModel::selectTimeframe,
-                    onCustomDateRangeSelected = viewModel::setCustomDateRange,
-                    onSelectTagFilter = viewModel::selectTagFilter,
-                    onSearchQueryChange = viewModel::setSearchQuery,
-                    onOpenPendingQueue = viewModel::openNextPendingConfirmation,
-                    onRetagRecord = viewModel::retagRecord,
-                    onDeleteRecord = viewModel::deleteRecord,
-                    onOpenTestParser = {
-                        viewModel.resetTestParserStatus()
-                        showTestParserDialog = true
-                    },
-                    onNavigateToSenders = {
-                        navController.navigate(AppDestination.SENDERS.route) {
-                            popUpTo(AppDestination.DASHBOARD.route) { saveState = true }
-                            launchSingleTop = true
-                            restoreState = true
+                OpaqueScreenWrapper {
+                    DashboardScreen(
+                        summary = summary,
+                        tags = tags,
+                        filterState = filterState,
+                        pendingTransactions = pendingTransactions,
+                        onSelectTimeframe = viewModel::selectTimeframe,
+                        onCustomDateRangeSelected = viewModel::setCustomDateRange,
+                        onSelectTagFilter = viewModel::selectTagFilter,
+                        onSearchQueryChange = viewModel::setSearchQuery,
+                        onOpenPendingQueue = viewModel::openNextPendingConfirmation,
+                        onRetagRecord = viewModel::retagRecord,
+                        onDeleteRecord = viewModel::deleteRecord,
+                        onOpenTestParser = {
+                            viewModel.resetTestParserStatus()
+                            showTestParserDialog = true
+                        },
+                        onNavigateToSenders = {
+                            navController.navigate(AppDestination.SENDERS.route) {
+                                popUpTo(AppDestination.DASHBOARD.route) { saveState = true }
+                                launchSingleTop = true
+                                restoreState = true
+                            }
                         }
-                    }
-                )
+                    )
+                }
             }
 
             composable(AppDestination.SENDERS.route) {
@@ -297,48 +301,54 @@ private fun SpendSenseRoot(viewModel: MainViewModel) {
                     hasSmsPermissions = checkSmsPermissions()
                     hasNotificationPermission = checkNotificationPermission()
                 }
-                TrackedSendersScreen(
-                    trackedSenders = trackedSenders,
-                    inboxSenders = inboxSenders,
-                    isLoadingInbox = isLoadingInbox,
-                    hasSmsPermissions = hasSmsPermissions,
-                    onRequestSmsPermissions = { showPermissionRationale = true },
-                    onLoadInbox = viewModel::loadInboxSenders,
-                    onAddManualSender = viewModel::addManualSender,
-                    onAddInboxBatch = viewModel::addInboxSendersBatch,
-                    onToggleActive = viewModel::toggleSenderActive,
-                    onDeleteSender = viewModel::deleteSender
-                )
+                OpaqueScreenWrapper {
+                    TrackedSendersScreen(
+                        trackedSenders = trackedSenders,
+                        inboxSenders = inboxSenders,
+                        isLoadingInbox = isLoadingInbox,
+                        hasSmsPermissions = hasSmsPermissions,
+                        onRequestSmsPermissions = { showPermissionRationale = true },
+                        onLoadInbox = viewModel::loadInboxSenders,
+                        onAddManualSender = viewModel::addManualSender,
+                        onAddInboxBatch = viewModel::addInboxSendersBatch,
+                        onToggleActive = viewModel::toggleSenderActive,
+                        onDeleteSender = viewModel::deleteSender
+                    )
+                }
             }
 
             composable(AppDestination.ACTIVITY.route) {
-                ActivityLogScreen(
-                    logs = activityLogs,
-                    isSyncingInbox = isSyncingInbox,
-                    hasSmsPermissions = hasSmsPermissions,
-                    onScanInboxNow = { viewModel.syncRecentInbox(showFeedback = true) },
-                    onClearLogs = viewModel::clearActivityLogs,
-                    onQuickTrackSender = { senderId ->
-                        viewModel.addManualSender(senderId, senderId, MatchMode.CONTAINS)
-                    },
-                    onTrackAndProcessSince = viewModel::trackAndProcessSince
-                )
+                OpaqueScreenWrapper {
+                    ActivityLogScreen(
+                        logs = activityLogs,
+                        isSyncingInbox = isSyncingInbox,
+                        hasSmsPermissions = hasSmsPermissions,
+                        onScanInboxNow = { viewModel.syncRecentInbox(showFeedback = true) },
+                        onClearLogs = viewModel::clearActivityLogs,
+                        onQuickTrackSender = { senderId ->
+                            viewModel.addManualSender(senderId, senderId, MatchMode.CONTAINS)
+                        },
+                        onTrackAndProcessSince = viewModel::trackAndProcessSince
+                    )
+                }
             }
 
             composable(AppDestination.AI_ENGINE.route) {
-                AiEngineScreen(
-                    downloadState = modelDownloadState,
-                    settings = settingsState,
-                    onSelectModel = viewModel::selectModel,
-                    onCustomUrlChange = viewModel::setCustomModelUrl,
-                    onStartOrResumeDownload = { viewModel.startOrResumeDownload() },
-                    onPauseDownload = viewModel::pauseDownload,
-                    onCancelDownload = viewModel::cancelDownload,
-                    onDeleteModels = viewModel::deleteDownloadedModels,
-                    onImportLocalModel = viewModel::importLocalModel,
-                    onWifiOnlyChange = viewModel::setWifiOnlyDownload,
-                    onGpuBackendChange = viewModel::setUseGpuBackend
-                )
+                OpaqueScreenWrapper {
+                    AiEngineScreen(
+                        downloadState = modelDownloadState,
+                        settings = settingsState,
+                        onSelectModel = viewModel::selectModel,
+                        onCustomUrlChange = viewModel::setCustomModelUrl,
+                        onStartOrResumeDownload = { viewModel.startOrResumeDownload() },
+                        onPauseDownload = viewModel::pauseDownload,
+                        onCancelDownload = viewModel::cancelDownload,
+                        onDeleteModels = viewModel::deleteDownloadedModels,
+                        onImportLocalModel = viewModel::importLocalModel,
+                        onWifiOnlyChange = viewModel::setWifiOnlyDownload,
+                        onGpuBackendChange = viewModel::setUseGpuBackend
+                    )
+                }
             }
 
             composable(AppDestination.SETTINGS.route) {
@@ -347,37 +357,41 @@ private fun SpendSenseRoot(viewModel: MainViewModel) {
                     hasNotificationPermission = checkNotificationPermission()
                     hasEmailNotificationAccess = EmailAndMessageNotificationListener.isEnabled(context)
                 }
-                SettingsScreen(
-                    settings = settingsState,
-                    tags = tags,
-                    hasSmsPermissions = hasSmsPermissions,
-                    hasNotificationPermission = hasNotificationPermission,
-                    hasEmailNotificationAccess = hasEmailNotificationAccess,
-                    onAddTag = viewModel::addTag,
-                    onOpenManageTags = {
-                        navController.navigate(AppDestination.TAGS.route) {
-                            launchSingleTop = true
-                        }
-                    },
-                    onRequestPermissions = { showPermissionRationale = true },
-                    onOpenNotificationListenerSettings = {
-                        context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
-                    },
-                    onOpenTestParser = {
-                        viewModel.resetTestParserStatus()
-                        showTestParserDialog = true
-                    },
-                    onCloudSyncToggle = viewModel::setCloudSyncEnabled,
-                    onTriggerCloudSync = viewModel::triggerManualCloudSync
-                )
+                OpaqueScreenWrapper {
+                    SettingsScreen(
+                        settings = settingsState,
+                        tags = tags,
+                        hasSmsPermissions = hasSmsPermissions,
+                        hasNotificationPermission = hasNotificationPermission,
+                        hasEmailNotificationAccess = hasEmailNotificationAccess,
+                        onAddTag = viewModel::addTag,
+                        onOpenManageTags = {
+                            navController.navigate(AppDestination.TAGS.route) {
+                                launchSingleTop = true
+                            }
+                        },
+                        onRequestPermissions = { showPermissionRationale = true },
+                        onOpenNotificationListenerSettings = {
+                            context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                        },
+                        onOpenTestParser = {
+                            viewModel.resetTestParserStatus()
+                            showTestParserDialog = true
+                        },
+                        onCloudSyncToggle = viewModel::setCloudSyncEnabled,
+                        onTriggerCloudSync = viewModel::triggerManualCloudSync
+                    )
+                }
             }
 
             composable(AppDestination.TAGS.route) {
-                ManageTagsScreen(
-                    tags = tags,
-                    onAddTag = viewModel::addTag,
-                    onDeleteTag = viewModel::deleteTag
-                )
+                OpaqueScreenWrapper {
+                    ManageTagsScreen(
+                        tags = tags,
+                        onAddTag = viewModel::addTag,
+                        onDeleteTag = viewModel::deleteTag
+                    )
+                }
             }
         }
     }
@@ -428,7 +442,7 @@ private fun SpendSenseRoot(viewModel: MainViewModel) {
                 Text(
                     "SpendSense processes SMS strictly on your device using LiteRT-LM:\n\n" +
                         "• RECEIVE_SMS & READ_SMS: Monitor selected bank senders and list your inbox senders.\n" +
-                        "• POST_NOTIFICATIONS: Alert you to categorize decoded transactions as Home, Me, or Ignore."
+                        "• POST_NOTIFICATIONS: Alert you to categorize decoded transactions by tag (Me, Home, etc.) or Ignore."
                 )
             },
             confirmButton = {
@@ -447,5 +461,16 @@ private fun SpendSenseRoot(viewModel: MainViewModel) {
                 }
             }
         )
+    }
+}
+
+@Composable
+private fun OpaqueScreenWrapper(content: @Composable () -> Unit) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+    ) {
+        content()
     }
 }

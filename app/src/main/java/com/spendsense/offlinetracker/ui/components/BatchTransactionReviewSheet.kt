@@ -80,8 +80,8 @@ fun BatchTransactionReviewSheet(
             tags
         } else {
             listOf(
-                ExpenseTag(id = -1, name = TransactionCategory.TAG_HOME, colorHex = TagColors.HOME_COLOR, isDefault = true),
-                ExpenseTag(id = -2, name = TransactionCategory.TAG_ME, colorHex = TagColors.ME_COLOR, isDefault = true)
+                ExpenseTag(id = -1, name = TransactionCategory.TAG_ME, colorHex = TagColors.ME_COLOR, isDefault = true),
+                ExpenseTag(id = -2, name = TransactionCategory.TAG_HOME, colorHex = TagColors.HOME_COLOR, isDefault = false)
             )
         }
     }

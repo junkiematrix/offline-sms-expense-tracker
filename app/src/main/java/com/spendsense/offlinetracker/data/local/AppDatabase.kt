@@ -15,7 +15,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         ActivityLogEntry::class,
         ExpenseTag::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = true
 )
 @TypeConverters(Converters::class)
@@ -66,6 +66,14 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "UPDATE `expense_tags` SET `isDefault` = 0 WHERE LOWER(TRIM(`name`)) = 'home'"
+                )
+            }
+        }
+
         private fun createTagsTableAndSeed(db: SupportSQLiteDatabase) {
             db.execSQL(
                 """
@@ -84,11 +92,11 @@ abstract class AppDatabase : RoomDatabase() {
             )
             db.execSQL(
                 "INSERT OR IGNORE INTO `expense_tags` (`name`, `colorHex`, `isDefault`, `sortOrder`, `createdAt`) " +
-                    "VALUES ('${TransactionCategory.TAG_HOME}', ${TagColors.HOME_COLOR}, 1, 0, 0)"
+                    "VALUES ('${TransactionCategory.TAG_ME}', ${TagColors.ME_COLOR}, 1, 0, 0)"
             )
             db.execSQL(
                 "INSERT OR IGNORE INTO `expense_tags` (`name`, `colorHex`, `isDefault`, `sortOrder`, `createdAt`) " +
-                    "VALUES ('${TransactionCategory.TAG_ME}', ${TagColors.ME_COLOR}, 1, 1, 0)"
+                    "VALUES ('${TransactionCategory.TAG_HOME}', ${TagColors.HOME_COLOR}, 0, 1, 0)"
             )
         }
 
@@ -99,7 +107,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "spendsense_offline.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                     .addCallback(object : Callback() {
                         override fun onCreate(db: SupportSQLiteDatabase) {
                             super.onCreate(db)

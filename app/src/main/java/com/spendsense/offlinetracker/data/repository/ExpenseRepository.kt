@@ -35,25 +35,32 @@ class ExpenseRepository(
     fun observeTags(): Flow<List<ExpenseTag>> = tagDao.observeAll()
 
     suspend fun ensureDefaultTags() {
-        val defaults = listOf(
-            ExpenseTag(
-                name = TransactionCategory.TAG_HOME,
-                colorHex = TagColors.HOME_COLOR,
-                isDefault = true,
-                sortOrder = 0,
-                createdAt = 0L
-            ),
-            ExpenseTag(
-                name = TransactionCategory.TAG_ME,
-                colorHex = TagColors.ME_COLOR,
-                isDefault = true,
-                sortOrder = 1,
-                createdAt = 0L
-            )
-        )
-        defaults.forEach { defaultTag ->
-            if (tagDao.findByNameIgnoreCase(defaultTag.name) == null) {
-                runCatching { tagDao.insert(defaultTag) }
+        val hadNoTags = tagDao.count() == 0
+        if (tagDao.findByNameIgnoreCase(TransactionCategory.TAG_ME) == null) {
+            runCatching {
+                tagDao.insert(
+                    ExpenseTag(
+                        name = TransactionCategory.TAG_ME,
+                        colorHex = TagColors.ME_COLOR,
+                        isDefault = true,
+                        sortOrder = 0,
+                        createdAt = 0L
+                    )
+                )
+            }
+        }
+        // Home is a removable preset: only seed on initial empty tag table
+        if (hadNoTags && tagDao.findByNameIgnoreCase(TransactionCategory.TAG_HOME) == null) {
+            runCatching {
+                tagDao.insert(
+                    ExpenseTag(
+                        name = TransactionCategory.TAG_HOME,
+                        colorHex = TagColors.HOME_COLOR,
+                        isDefault = false,
+                        sortOrder = 1,
+                        createdAt = 0L
+                    )
+                )
             }
         }
     }

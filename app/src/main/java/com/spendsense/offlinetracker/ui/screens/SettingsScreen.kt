@@ -152,13 +152,13 @@ fun SettingsScreen(
                             )
                         }
                         Text(
-                            text = "Defaults: Home, Me",
+                            text = "Default: Me • Removable presets",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                     Text(
-                        text = "Add custom tags like Mom or Dad. All active tags are shown when categorizing incoming transactions and in Dashboard charts.",
+                        text = "Add custom tags like Mom or Dad. Me is the default required tag; Home and custom tags can be removed anytime in Manage Tags.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
