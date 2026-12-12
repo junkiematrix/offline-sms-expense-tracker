@@ -8,6 +8,8 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -32,6 +34,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
@@ -41,6 +44,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.spendsense.offlinetracker.domain.DailySpendBucket
+import com.spendsense.offlinetracker.domain.TagSpend
 import com.spendsense.offlinetracker.notifications.NotificationHelper
 import kotlin.math.atan2
 import kotlin.math.hypot
@@ -48,76 +52,100 @@ import kotlin.math.hypot
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun SpendDonutChart(
-    homeTotal: Double,
-    meTotal: Double,
-    homePercent: Float,
-    mePercent: Float,
+    tagTotals: List<TagSpend>,
+    totalSpend: Double,
+    selectedTag: String?,
+    onSelectTag: (String?) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val total = homeTotal + meTotal
-    var selectedSlice by remember { mutableStateOf<String?>(null) }
+    val activeSlices = remember(tagTotals) {
+        val positive = tagTotals.filter { it.amount > 0.0 }
+        if (positive.size <= 5) {
+            positive
+        } else {
+            val head = positive.take(4)
+            val tail = positive.drop(4)
+            val tailSum = tail.sumOf { it.amount }
+            val tailPct = tail.sumOf { it.percent.toDouble() }.toFloat()
+            val tailCount = tail.sumOf { it.transactionCount }
+            head + TagSpend(
+                tagName = "Other",
+                colorHex = 0xFF79747EL,
+                amount = tailSum,
+                percent = tailPct,
+                transactionCount = tailCount
+            )
+        }
+    }
 
-    val homeTargetAngle = if (total > 0.0) (homeTotal / total * 360.0).toFloat() else 180f
-    val animatedHomeAngle by animateFloatAsState(
-        targetValue = homeTargetAngle,
-        animationSpec = MaterialTheme.motionScheme.defaultSpatialSpec(),
-        label = "donutHomeAngle"
+    val sweepProgress by animateFloatAsState(
+        targetValue = 1f,
+        animationSpec = MaterialTheme.motionScheme.slowSpatialSpec(),
+        label = "donutReveal"
     )
 
-    val homeStrokeExtra by animateFloatAsState(
-        targetValue = if (selectedSlice == "HOME") 10f else 0f,
-        animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
-        label = "homeStroke"
-    )
-    val meStrokeExtra by animateFloatAsState(
-        targetValue = if (selectedSlice == "ME") 10f else 0f,
-        animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
-        label = "meStroke"
-    )
-
-    val homeColor = MaterialTheme.colorScheme.primary
-    val meColor = MaterialTheme.colorScheme.secondary
     val trackColor = MaterialTheme.colorScheme.surfaceContainerHighest
+    val sliceRanges = remember(activeSlices, totalSpend) {
+        var cursor = 0f
+        activeSlices.map { slice ->
+            val sweep = if (totalSpend > 0.0) (slice.amount / totalSpend * 360.0).toFloat() else 0f
+            val range = Triple(slice, cursor, cursor + sweep)
+            cursor += sweep
+            range
+        }
+    }
 
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .semantics { contentDescription = "Spending split chart: Home ${homePercent.toInt()}%, Me ${mePercent.toInt()}%" },
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(20.dp)
-    ) {
+    val highlighted = activeSlices.firstOrNull {
+        selectedTag != null && it.tagName.equals(selectedTag, ignoreCase = true)
+    }
+
+    val summaryDescription = if (activeSlices.isEmpty()) {
+        "Spending breakdown chart: no spending recorded"
+    } else {
+        "Spending breakdown chart: " + activeSlices.joinToString { "${it.tagName} ${it.percent.toInt()}%" }
+    }
+
+    val compactSideBySide = tagTotals.size <= 3
+
+    val donutCanvas: @Composable () -> Unit = {
         Box(
-            modifier = Modifier.size(164.dp),
+            modifier = Modifier.size(if (compactSideBySide) 156.dp else 168.dp),
             contentAlignment = Alignment.Center
         ) {
             Canvas(
                 modifier = Modifier
-                    .size(164.dp)
-                    .pointerInput(animatedHomeAngle, total) {
+                    .matchParentSize()
+                    .pointerInput(sliceRanges, totalSpend, selectedTag) {
                         detectTapGestures { offset ->
-                            if (total <= 0.0) return@detectTapGestures
+                            if (totalSpend <= 0.0 || sliceRanges.isEmpty()) return@detectTapGestures
                             val cx = size.width / 2f
                             val cy = size.height / 2f
                             val dx = offset.x - cx
                             val dy = offset.y - cy
                             val dist = hypot(dx, dy)
                             if (dist < size.width * 0.2f || dist > size.width * 0.5f) {
-                                selectedSlice = null
+                                onSelectTag(null)
                                 return@detectTapGestures
                             }
                             var deg = Math.toDegrees(atan2(dy.toDouble(), dx.toDouble())).toFloat() + 90f
                             if (deg < 0f) deg += 360f
-                            val tapped = if (deg <= animatedHomeAngle) "HOME" else "ME"
-                            selectedSlice = if (selectedSlice == tapped) null else tapped
+                            val tappedSlice = sliceRanges.firstOrNull { (_, start, end) ->
+                                deg in start..end
+                            }?.first
+                            if (tappedSlice != null && tappedSlice.tagName != "Other") {
+                                onSelectTag(tappedSlice.tagName)
+                            } else {
+                                onSelectTag(null)
+                            }
                         }
                     }
             ) {
-                val baseStroke = 26.dp.toPx()
+                val baseStroke = 24.dp.toPx()
                 val inset = baseStroke / 2f + 8.dp.toPx()
                 val arcSize = Size(size.width - inset * 2f, size.height - inset * 2f)
                 val topLeft = Offset(inset, inset)
 
-                if (total <= 0.0) {
+                if (totalSpend <= 0.0 || sliceRanges.isEmpty()) {
                     drawArc(
                         color = trackColor,
                         startAngle = 0f,
@@ -128,77 +156,121 @@ fun SpendDonutChart(
                         style = Stroke(width = baseStroke, cap = StrokeCap.Round)
                     )
                 } else {
-                    val gap = if (homeTotal > 0 && meTotal > 0) 6f else 0f
-                    if (homeTotal > 0) {
+                    val gap = if (sliceRanges.size > 1) 4f else 0f
+                    sliceRanges.forEach { (slice, startDeg, endDeg) ->
+                        val rawSweep = (endDeg - startDeg) * sweepProgress
+                        if (rawSweep <= 0.5f) return@forEach
+                        val isSelected = selectedTag != null &&
+                            slice.tagName.equals(selectedTag, ignoreCase = true)
+                        val isDimmed = selectedTag != null && !isSelected
+                        val baseColor = Color(slice.colorHex)
                         drawArc(
-                            color = homeColor,
-                            startAngle = -90f,
-                            sweepAngle = (animatedHomeAngle - gap).coerceAtLeast(2f),
+                            color = if (isDimmed) baseColor.copy(alpha = 0.38f) else baseColor,
+                            startAngle = -90f + startDeg,
+                            sweepAngle = (rawSweep - gap).coerceAtLeast(1.5f),
                             useCenter = false,
                             topLeft = topLeft,
                             size = arcSize,
-                            style = Stroke(width = baseStroke + homeStrokeExtra, cap = StrokeCap.Round)
-                        )
-                    }
-                    if (meTotal > 0) {
-                        drawArc(
-                            color = meColor,
-                            startAngle = -90f + animatedHomeAngle,
-                            sweepAngle = (360f - animatedHomeAngle - gap).coerceAtLeast(2f),
-                            useCenter = false,
-                            topLeft = topLeft,
-                            size = arcSize,
-                            style = Stroke(width = baseStroke + meStrokeExtra, cap = StrokeCap.Round)
+                            style = Stroke(
+                                width = baseStroke + if (isSelected) 8f else 0f,
+                                cap = StrokeCap.Round
+                            )
                         )
                     }
                 }
             }
 
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                val centerTitle = when (selectedSlice) {
-                    "HOME" -> "Home"
-                    "ME" -> "Me"
-                    else -> "Split"
-                }
-                val centerValue = when (selectedSlice) {
-                    "HOME" -> "${homePercent.toInt()}%"
-                    "ME" -> "${mePercent.toInt()}%"
-                    else -> if (total > 0) "${homePercent.toInt()}/${mePercent.toInt()}" else "0%"
-                }
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier.padding(horizontal = 16.dp)
+            ) {
                 Text(
-                    text = centerTitle,
+                    text = highlighted?.tagName ?: "Tags",
                     style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = centerValue,
-                    style = MaterialTheme.typography.titleLarge,
+                    text = when {
+                        highlighted != null -> "${highlighted.percent.toInt()}%"
+                        activeSlices.isEmpty() -> "0%"
+                        else -> "${activeSlices.size} active"
+                    },
+                    style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onSurface
                 )
             }
         }
+    }
 
-        Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+    val legendItems = activeSlices.ifEmpty { tagTotals.take(4) }
+
+    if (compactSideBySide) {
+        Row(
+            modifier = modifier
+                .fillMaxWidth()
+                .semantics { contentDescription = summaryDescription },
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            DonutLegendItem(
-                label = "Home",
-                amount = NotificationHelper.formatCurrency(homeTotal, "INR"),
-                percent = "${homePercent.toInt()}%",
-                color = homeColor,
-                selected = selectedSlice == "HOME",
-                onClick = { selectedSlice = if (selectedSlice == "HOME") null else "HOME" }
-            )
-            DonutLegendItem(
-                label = "Me",
-                amount = NotificationHelper.formatCurrency(meTotal, "INR"),
-                percent = "${mePercent.toInt()}%",
-                color = meColor,
-                selected = selectedSlice == "ME",
-                onClick = { selectedSlice = if (selectedSlice == "ME") null else "ME" }
-            )
+            donutCanvas()
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                legendItems.forEach { slice ->
+                    DonutLegendItem(
+                        label = slice.tagName,
+                        amount = NotificationHelper.formatCurrency(slice.amount, "INR"),
+                        percent = "${slice.percent.toInt()}%",
+                        color = Color(slice.colorHex),
+                        selected = selectedTag?.equals(slice.tagName, ignoreCase = true) == true,
+                        onClick = {
+                            if (slice.tagName != "Other") onSelectTag(slice.tagName)
+                        }
+                    )
+                }
+            }
+        }
+    } else {
+        Column(
+            modifier = modifier
+                .fillMaxWidth()
+                .semantics { contentDescription = summaryDescription },
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            donutCanvas()
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                legendItems.chunked(2).forEach { pair ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        pair.forEach { slice ->
+                            DonutLegendItem(
+                                label = slice.tagName,
+                                amount = NotificationHelper.formatCurrency(slice.amount, "INR"),
+                                percent = "${slice.percent.toInt()}%",
+                                color = Color(slice.colorHex),
+                                selected = selectedTag?.equals(slice.tagName, ignoreCase = true) == true,
+                                onClick = {
+                                    if (slice.tagName != "Other") onSelectTag(slice.tagName)
+                                },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        if (pair.size == 1) {
+                            Spacer(Modifier.weight(1f))
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -208,50 +280,54 @@ private fun DonutLegendItem(
     label: String,
     amount: String,
     percent: String,
-    color: androidx.compose.ui.graphics.Color,
+    color: Color,
     selected: Boolean,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     Surface(
         shape = RoundedCornerShape(16.dp),
         color = if (selected) {
             MaterialTheme.colorScheme.surfaceContainerHighest
         } else {
-            MaterialTheme.colorScheme.surfaceContainerLow
+            MaterialTheme.colorScheme.surfaceContainer
         },
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
             .clickable(onClick = onClick)
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(
                 modifier = Modifier
-                    .size(12.dp)
+                    .size(10.dp)
                     .background(color, CircleShape)
             )
-            Spacer(Modifier.width(10.dp))
+            Spacer(Modifier.width(8.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = label,
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onSurface
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
                 Text(
                     text = amount,
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.SemiBold,
+                    style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
             }
+            Spacer(Modifier.width(4.dp))
             Text(
                 text = percent,
-                style = MaterialTheme.typography.titleSmall,
+                style = MaterialTheme.typography.labelLarge,
                 fontWeight = FontWeight.Bold,
                 color = color
             )
@@ -259,17 +335,19 @@ private fun DonutLegendItem(
     }
 }
 
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalLayoutApi::class)
 @Composable
 fun SpendStackedBarChart(
     buckets: List<DailySpendBucket>,
+    tagTotals: List<TagSpend>,
+    selectedTag: String?,
     modifier: Modifier = Modifier
 ) {
     if (buckets.isEmpty()) {
         Box(
             modifier = modifier
                 .fillMaxWidth()
-                .height(140.dp),
+                .height(156.dp),
             contentAlignment = Alignment.Center
         ) {
             Text(
@@ -283,9 +361,11 @@ fun SpendStackedBarChart(
 
     var selectedIndex by remember(buckets) { mutableStateOf<Int?>(null) }
     val maxTotal = (buckets.maxOfOrNull { it.total } ?: 1.0).coerceAtLeast(1.0)
-    val homeColor = MaterialTheme.colorScheme.primary
-    val meColor = MaterialTheme.colorScheme.secondary
     val gridColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+    val colorLookup = remember(tagTotals) {
+        tagTotals.associate { it.tagName.lowercase() to Color(it.colorHex) }
+    }
+    val orderedTags = remember(tagTotals) { tagTotals.map { it.tagName } }
 
     Column(modifier = modifier.fillMaxWidth()) {
         selectedIndex?.let { idx ->
@@ -297,21 +377,52 @@ fun SpendStackedBarChart(
                         .fillMaxWidth()
                         .padding(bottom = 10.dp)
                 ) {
-                    Row(
+                    Column(
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Text(
-                            text = b.dayLabel,
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        Text(
-                            text = "Home ${NotificationHelper.formatCurrency(b.homeAmount, "INR")} • Me ${NotificationHelper.formatCurrency(b.meAmount, "INR")}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = b.dayLabel,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = NotificationHelper.formatCurrency(b.total, "INR"),
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            b.tagAmounts.entries.sortedByDescending { it.value }.forEach { (tag, amt) ->
+                                val dotColor = colorLookup[tag.lowercase()]
+                                    ?: MaterialTheme.colorScheme.secondary
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(8.dp)
+                                            .background(dotColor, CircleShape)
+                                    )
+                                    Text(
+                                        text = "$tag ${NotificationHelper.formatCurrency(amt, "INR")}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -340,8 +451,9 @@ fun SpendStackedBarChart(
             val chartHeight = size.height - 16.dp.toPx()
             val slotWidth = size.width / buckets.size.coerceAtLeast(1)
             val barWidth = (slotWidth * 0.56f).coerceIn(8.dp.toPx(), 28.dp.toPx())
+            val radius = CornerRadius(6.dp.toPx(), 6.dp.toPx())
+            val segmentGap = 2.dp.toPx()
 
-            // Subtle baseline and mid-line
             drawLine(
                 color = gridColor,
                 start = Offset(0f, chartHeight),
@@ -357,27 +469,39 @@ fun SpendStackedBarChart(
 
             buckets.forEachIndexed { index, bucket ->
                 val x = index * slotWidth + (slotWidth - barWidth) / 2f
-                val homeHeight = ((bucket.homeAmount / maxTotal).toFloat() * chartHeight) * animatedProgress
-                val meHeight = ((bucket.meAmount / maxTotal).toFloat() * chartHeight) * animatedProgress
-                val radius = CornerRadius(6.dp.toPx(), 6.dp.toPx())
-
-                if (homeHeight > 1f) {
-                    drawRoundRect(
-                        color = if (selectedIndex == null || selectedIndex == index) homeColor else homeColor.copy(alpha = 0.45f),
-                        topLeft = Offset(x, chartHeight - homeHeight),
-                        size = Size(barWidth, homeHeight),
-                        cornerRadius = radius
-                    )
+                val segments = buildList {
+                    orderedTags.forEach { t ->
+                        val v = bucket.amountFor(t)
+                        if (v > 0.0) add(t to v)
+                    }
+                    bucket.tagAmounts.forEach { (k, v) ->
+                        if (v > 0.0 && orderedTags.none { it.equals(k, ignoreCase = true) }) {
+                            add(k to v)
+                        }
+                    }
                 }
-                if (meHeight > 1f) {
-                    val gap = if (homeHeight > 1f) 2.dp.toPx() else 0f
-                    val topY = (chartHeight - homeHeight - gap - meHeight).coerceAtLeast(0f)
-                    drawRoundRect(
-                        color = if (selectedIndex == null || selectedIndex == index) meColor else meColor.copy(alpha = 0.45f),
-                        topLeft = Offset(x, topY),
-                        size = Size(barWidth, meHeight),
-                        cornerRadius = radius
-                    )
+
+                var yCursor = chartHeight
+                segments.forEachIndexed { segIdx, (tagName, amount) ->
+                    val segHeight = ((amount / maxTotal).toFloat() * chartHeight) * animatedProgress
+                    if (segHeight > 1f) {
+                        val gap = if (segIdx > 0) segmentGap else 0f
+                        val bottomY = (yCursor - gap).coerceAtLeast(0f)
+                        val topY = (bottomY - segHeight).coerceAtLeast(0f)
+                        val rawColor = colorLookup[tagName.lowercase()] ?: Color(0xFF4C57A9L)
+                        val barAlpha = when {
+                            selectedIndex != null && selectedIndex != index -> 0.4f
+                            selectedTag != null && !selectedTag.equals(tagName, ignoreCase = true) -> 0.28f
+                            else -> 1f
+                        }
+                        drawRoundRect(
+                            color = rawColor.copy(alpha = barAlpha),
+                            topLeft = Offset(x, topY),
+                            size = Size(barWidth, (bottomY - topY).coerceAtLeast(1f)),
+                            cornerRadius = radius
+                        )
+                        yCursor = topY
+                    }
                 }
             }
         }

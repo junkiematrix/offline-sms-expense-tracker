@@ -1,9 +1,13 @@
 package com.spendsense.offlinetracker.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -11,15 +15,16 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
-import androidx.compose.material.icons.rounded.Home
-import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Sms
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
@@ -45,6 +50,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import com.spendsense.offlinetracker.data.local.ExpenseTag
+import com.spendsense.offlinetracker.data.local.TagColors
 import com.spendsense.offlinetracker.data.local.TransactionCategory
 import com.spendsense.offlinetracker.data.local.TransactionRecord
 import com.spendsense.offlinetracker.notifications.NotificationHelper
@@ -52,14 +59,25 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class, ExperimentalLayoutApi::class)
 @Composable
 fun TransactionConfirmationSheet(
     record: TransactionRecord,
+    tags: List<ExpenseTag>,
     onDismiss: () -> Unit,
-    onConfirm: (amount: Double, recipient: String, category: TransactionCategory) -> Unit,
+    onConfirm: (amount: Double, recipient: String, tagName: String) -> Unit,
     onIgnore: () -> Unit
 ) {
+    val effectiveTags = remember(tags) {
+        if (tags.isNotEmpty()) {
+            tags
+        } else {
+            listOf(
+                ExpenseTag(id = -1, name = TransactionCategory.TAG_HOME, colorHex = TagColors.HOME_COLOR, isDefault = true),
+                ExpenseTag(id = -2, name = TransactionCategory.TAG_ME, colorHex = TagColors.ME_COLOR, isDefault = true)
+            )
+        }
+    }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     var editingAmount by remember(record.id) {
@@ -88,6 +106,7 @@ fun TransactionConfirmationSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 24.dp)
                 .padding(bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
@@ -248,48 +267,43 @@ fun TransactionConfirmationSheet(
             }
 
             Text(
-                text = "Categorize this spend",
+                text = "Categorize under a tag",
                 style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
 
-            // 3 Prominent M3E Confirmation Actions: Home, Me, Ignore
-            Row(
+            FlowRow(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Button(
-                    onClick = { onConfirm(parsedAmount, recipientText, TransactionCategory.HOME) },
-                    enabled = isAmountValid,
-                    shape = RoundedCornerShape(20.dp),
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(54.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Home,
-                        contentDescription = null,
-                        modifier = Modifier.size(ButtonDefaults.IconSize)
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Text("Home")
-                }
-
-                FilledTonalButton(
-                    onClick = { onConfirm(parsedAmount, recipientText, TransactionCategory.ME) },
-                    enabled = isAmountValid,
-                    shape = RoundedCornerShape(20.dp),
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(54.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Person,
-                        contentDescription = null,
-                        modifier = Modifier.size(ButtonDefaults.IconSize)
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Text("Me")
+                effectiveTags.forEach { tag ->
+                    val accent = tagColorFor(tag.colorHex)
+                    FilledTonalButton(
+                        onClick = { onConfirm(parsedAmount, recipientText, tag.name) },
+                        enabled = isAmountValid,
+                        shape = RoundedCornerShape(18.dp),
+                        colors = ButtonDefaults.filledTonalButtonColors(
+                            containerColor = accent.copy(alpha = 0.16f),
+                            contentColor = MaterialTheme.colorScheme.onSurface
+                        ),
+                        modifier = Modifier.height(50.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(9.dp)
+                                .background(accent, CircleShape)
+                        )
+                        Spacer(Modifier.width(7.dp))
+                        Icon(
+                            imageVector = tagIconFor(tag.name),
+                            contentDescription = null,
+                            tint = accent,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(tag.name, fontWeight = FontWeight.SemiBold)
+                    }
                 }
             }
 

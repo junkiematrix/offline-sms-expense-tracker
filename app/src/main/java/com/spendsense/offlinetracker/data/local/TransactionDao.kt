@@ -11,7 +11,7 @@ import kotlinx.coroutines.flow.Flow
 interface TransactionDao {
     @Query(
         "SELECT * FROM transaction_records " +
-            "WHERE category IN ('HOME', 'ME') " +
+            "WHERE category IN ('HOME', 'ME', 'CUSTOM') " +
             "ORDER BY timestamp DESC"
     )
     fun observeConfirmed(): Flow<List<TransactionRecord>>
@@ -68,7 +68,7 @@ interface TransactionDao {
 
     @Query(
         "SELECT * FROM transaction_records " +
-            "WHERE category IN ('HOME', 'ME') AND isSyncedToCloud = 0"
+            "WHERE category IN ('HOME', 'ME', 'CUSTOM') AND isSyncedToCloud = 0"
     )
     suspend fun getUnsyncedConfirmed(): List<TransactionRecord>
 

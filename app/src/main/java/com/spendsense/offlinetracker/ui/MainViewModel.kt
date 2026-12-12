@@ -14,13 +14,14 @@ import com.spendsense.offlinetracker.ai.SlmModelSpec
 import com.spendsense.offlinetracker.ai.TransactionJsonParser
 import com.spendsense.offlinetracker.data.local.ActivityLogEntry
 import com.spendsense.offlinetracker.data.local.ActivityOutcome
+import com.spendsense.offlinetracker.data.local.ExpenseTag
 import com.spendsense.offlinetracker.data.local.MatchMode
 import com.spendsense.offlinetracker.data.local.TrackedSender
 import com.spendsense.offlinetracker.data.local.TransactionCategory
 import com.spendsense.offlinetracker.data.local.TransactionRecord
 import com.spendsense.offlinetracker.data.preferences.SettingsState
+import com.spendsense.offlinetracker.data.repository.TagAddResult
 import com.spendsense.offlinetracker.data.sync.SyncResult
-import com.spendsense.offlinetracker.domain.MerchantScopeFilter
 import com.spendsense.offlinetracker.domain.SenderMatcher
 import com.spendsense.offlinetracker.domain.SpendingAnalytics
 import com.spendsense.offlinetracker.domain.SpendingSummary
@@ -44,7 +45,7 @@ data class DashboardFilterState(
     val timeframe: TimeframeFilter = TimeframeFilter.THIS_MONTH,
     val customStartMillis: Long? = null,
     val customEndMillis: Long? = null,
-    val merchantScope: MerchantScopeFilter = MerchantScopeFilter.ALL,
+    val selectedTagFilter: String? = null,
     val searchQuery: String = ""
 )
 
@@ -56,7 +57,7 @@ data class TestParserUiState(
 
 data class BatchReviewItem(
     val record: TransactionRecord,
-    val selectedCategory: TransactionCategory = TransactionCategory.ME,
+    val selectedTagName: String? = TransactionCategory.TAG_ME,
     val editedAmount: String,
     val editedRecipient: String,
     val note: String? = null
@@ -103,13 +104,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _isSyncingInbox = MutableStateFlow(false)
     val isSyncingInbox: StateFlow<Boolean> = _isSyncingInbox.asStateFlow()
 
+    val tags: StateFlow<List<ExpenseTag>> =
+        repository.observeTags()
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    init {
+        viewModelScope.launch {
+            repository.ensureDefaultTags()
+        }
+    }
+
     val modelDownloadState: StateFlow<ModelDownloadState> = modelDownloadManager.state
     val settingsState: StateFlow<SettingsState> = preferences.state
 
     val spendingSummary: StateFlow<SpendingSummary> = combine(
         confirmedTransactions,
+        tags,
         _filterState
-    ) { records, filter ->
+    ) { records, configuredTags, filter ->
         val (start, end) = SpendingAnalytics.computeDateRange(
             filter = filter.timeframe,
             customStartMillis = filter.customStartMillis,
@@ -119,7 +131,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             allRecords = records,
             startMillis = start,
             endMillis = end,
-            merchantScope = filter.merchantScope,
+            configuredTags = configuredTags,
+            selectedTagFilter = filter.selectedTagFilter,
             searchQuery = filter.searchQuery
         )
     }.stateIn(
@@ -127,10 +140,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         SharingStarted.WhileSubscribed(5_000),
         SpendingSummary(
             totalSpend = 0.0,
-            homeTotal = 0.0,
-            meTotal = 0.0,
-            homePercent = 0f,
-            mePercent = 0f,
+            tagTotals = emptyList(),
             transactionCount = 0,
             dailySeries = emptyList(),
             topMerchants = emptyList(),
@@ -172,8 +182,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         )
     }
 
-    fun selectMerchantScope(scope: MerchantScopeFilter) {
-        _filterState.value = _filterState.value.copy(merchantScope = scope)
+    fun selectTagFilter(tagName: String?) {
+        val current = _filterState.value.selectedTagFilter
+        val next = if (tagName != null && current != null && current.equals(tagName, ignoreCase = true)) {
+            null
+        } else {
+            tagName
+        }
+        _filterState.value = _filterState.value.copy(selectedTagFilter = next)
     }
 
     fun setSearchQuery(query: String) {
@@ -202,12 +218,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         record: TransactionRecord,
         editedAmount: Double,
         editedRecipient: String,
-        category: TransactionCategory
+        tagName: String
     ) {
         viewModelScope.launch {
-            repository.confirmTransaction(record, editedAmount, editedRecipient, category)
+            repository.confirmTransaction(record, editedAmount, editedRecipient, tagName)
             _activeConfirmationRecord.value = null
-            _snackbarMessage.value = "Saved as ${category.name}"
+            _snackbarMessage.value = "Saved under '$tagName'"
         }
     }
 
@@ -219,9 +235,33 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun switchRecordCategory(record: TransactionRecord) {
+    fun retagRecord(record: TransactionRecord, newTagName: String) {
         viewModelScope.launch {
-            repository.switchCategory(record)
+            repository.retagTransaction(record, newTagName)
+            _snackbarMessage.value = "Moved to '$newTagName'"
+        }
+    }
+
+    fun addTag(name: String, colorHex: Long) {
+        viewModelScope.launch {
+            when (val res = repository.addTag(name, colorHex)) {
+                is TagAddResult.Added -> _snackbarMessage.value = "Tag '${res.tag.name}' added"
+                is TagAddResult.Error -> _snackbarMessage.value = res.message
+            }
+        }
+    }
+
+    fun deleteTag(tag: ExpenseTag) {
+        viewModelScope.launch {
+            val removed = repository.deleteTag(tag)
+            if (removed) {
+                if (_filterState.value.selectedTagFilter?.equals(tag.name, ignoreCase = true) == true) {
+                    _filterState.value = _filterState.value.copy(selectedTagFilter = null)
+                }
+                _snackbarMessage.value = "Removed tag '${tag.name}'"
+            } else {
+                _snackbarMessage.value = "Default tags cannot be removed"
+            }
         }
     }
 
@@ -521,7 +561,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             reviewItems.add(
                                 BatchReviewItem(
                                     record = existing,
-                                    selectedCategory = TransactionCategory.ME,
+                                    selectedTagName = TransactionCategory.TAG_ME,
                                     editedAmount = if (existing.amount > 0.0) {
                                         String.format(Locale.US, "%.2f", existing.amount)
                                     } else "",
@@ -572,7 +612,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                     matchedSenderName = tracked.displayName,
                                     messagePreview = preview,
                                     outcome = ActivityOutcome.PROCESSED_TRANSACTION,
-                                    details = "Batch decoded $formatted at ${savedRecord.recipient} -> Awaiting Home/Me selection."
+                                    details = "Batch decoded $formatted at ${savedRecord.recipient} -> Awaiting tag selection."
                                 )
                             )
                         }
@@ -667,7 +707,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         reviewItems.add(
                             BatchReviewItem(
                                 record = savedRecord,
-                                selectedCategory = TransactionCategory.ME,
+                                selectedTagName = TransactionCategory.TAG_ME,
                                 editedAmount = if (savedRecord.amount > 0.0) {
                                     String.format(Locale.US, "%.2f", savedRecord.amount)
                                 } else "",
@@ -690,7 +730,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     statusMessage = if (reviewItems.isEmpty()) {
                         "Analyzed ${collectedMessages.size} message(s) — no financial transactions found ($discarded OTP/promo skipped)."
                     } else {
-                        "Found ${reviewItems.size} transaction(s) from ${entry.senderId}. Choose Home, Me, or Ignore below."
+                        "Found ${reviewItems.size} transaction(s) from ${entry.senderId}. Choose a tag or Ignore below."
                     }
                 )
             } finally {
@@ -699,10 +739,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun setBatchItemCategory(recordId: Long, category: TransactionCategory) {
+    fun setBatchItemSelection(recordId: Long, tagName: String?) {
         _batchReviewState.value = _batchReviewState.value.copy(
             items = _batchReviewState.value.items.map { item ->
-                if (item.record.id == recordId) item.copy(selectedCategory = category) else item
+                if (item.record.id == recordId) item.copy(selectedTagName = tagName) else item
             }
         )
     }
@@ -723,9 +763,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         )
     }
 
-    fun setAllBatchCategories(category: TransactionCategory) {
+    fun setAllBatchSelection(tagName: String?) {
         _batchReviewState.value = _batchReviewState.value.copy(
-            items = _batchReviewState.value.items.map { it.copy(selectedCategory = category) }
+            items = _batchReviewState.value.items.map { it.copy(selectedTagName = tagName) }
         )
     }
 
@@ -735,25 +775,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             var addedCount = 0
             var ignoredCount = 0
             for (item in currentItems) {
-                when (item.selectedCategory) {
-                    TransactionCategory.HOME, TransactionCategory.ME -> {
-                        val parsedAmount = item.editedAmount.replace(",", "").toDoubleOrNull()
-                            ?: item.record.amount
-                        if (parsedAmount > 0.0) {
-                            repository.confirmTransaction(
-                                record = item.record,
-                                newAmount = parsedAmount,
-                                newRecipient = item.editedRecipient,
-                                category = item.selectedCategory
-                            )
-                            addedCount++
-                        }
+                val chosenTag = item.selectedTagName
+                if (chosenTag != null) {
+                    val parsedAmount = item.editedAmount.replace(",", "").toDoubleOrNull()
+                        ?: item.record.amount
+                    if (parsedAmount > 0.0) {
+                        repository.confirmTransaction(
+                            record = item.record,
+                            newAmount = parsedAmount,
+                            newRecipient = item.editedRecipient,
+                            tagName = chosenTag
+                        )
+                        addedCount++
                     }
-                    TransactionCategory.IGNORED -> {
-                        repository.ignoreTransaction(item.record)
-                        ignoredCount++
-                    }
-                    else -> Unit
+                } else {
+                    repository.ignoreTransaction(item.record)
+                    ignoredCount++
                 }
             }
             _batchReviewState.value = BatchReviewState()

@@ -1,5 +1,7 @@
 package com.spendsense.offlinetracker.domain
 
+import com.spendsense.offlinetracker.data.local.ExpenseTag
+import com.spendsense.offlinetracker.data.local.TagColors
 import com.spendsense.offlinetracker.data.local.TransactionCategory
 import com.spendsense.offlinetracker.data.local.TransactionRecord
 import java.text.SimpleDateFormat
@@ -14,41 +16,54 @@ enum class TimeframeFilter(val label: String) {
     CUSTOM("Custom")
 }
 
-enum class MerchantScopeFilter(val label: String) {
-    ALL("All"),
-    HOME("Home"),
-    ME("Me")
-}
+data class TagSpend(
+    val tagName: String,
+    val colorHex: Long,
+    val amount: Double,
+    val percent: Float,
+    val transactionCount: Int,
+    val isDefault: Boolean = false
+)
 
 data class DailySpendBucket(
     val dayKey: String,
     val dayLabel: String,
-    val homeAmount: Double,
-    val meAmount: Double
+    val tagAmounts: Map<String, Double>
 ) {
-    val total: Double get() = homeAmount + meAmount
+    val total: Double get() = tagAmounts.values.sum()
+
+    fun amountFor(tagName: String): Double =
+        tagAmounts.entries.firstOrNull { it.key.equals(tagName, ignoreCase = true) }?.value ?: 0.0
 }
 
 data class MerchantSpend(
     val merchantName: String,
-    val homeAmount: Double,
-    val meAmount: Double,
+    val tagAmounts: Map<String, Double>,
     val transactionCount: Int
 ) {
-    val totalAmount: Double get() = homeAmount + meAmount
+    val totalAmount: Double get() = tagAmounts.values.sum()
+    val primaryTagName: String? get() = tagAmounts.maxByOrNull { it.value }?.key
 }
 
 data class SpendingSummary(
     val totalSpend: Double,
-    val homeTotal: Double,
-    val meTotal: Double,
-    val homePercent: Float,
-    val mePercent: Float,
+    val tagTotals: List<TagSpend>,
     val transactionCount: Int,
     val dailySeries: List<DailySpendBucket>,
     val topMerchants: List<MerchantSpend>,
     val filteredTransactions: List<TransactionRecord>
-)
+) {
+    fun amountForTag(tagName: String): Double =
+        tagTotals.firstOrNull { it.tagName.equals(tagName, ignoreCase = true) }?.amount ?: 0.0
+
+    fun percentForTag(tagName: String): Float =
+        tagTotals.firstOrNull { it.tagName.equals(tagName, ignoreCase = true) }?.percent ?: 0f
+
+    val homeTotal: Double get() = amountForTag(TransactionCategory.TAG_HOME)
+    val meTotal: Double get() = amountForTag(TransactionCategory.TAG_ME)
+    val homePercent: Float get() = percentForTag(TransactionCategory.TAG_HOME)
+    val mePercent: Float get() = percentForTag(TransactionCategory.TAG_ME)
+}
 
 object SpendingAnalytics {
 
@@ -106,57 +121,100 @@ object SpendingAnalytics {
         allRecords: List<TransactionRecord>,
         startMillis: Long,
         endMillis: Long,
-        merchantScope: MerchantScopeFilter = MerchantScopeFilter.ALL,
+        configuredTags: List<ExpenseTag> = emptyList(),
+        selectedTagFilter: String? = null,
         searchQuery: String = ""
     ): SpendingSummary {
         // Strictly exclude IGNORED, PENDING, and NEEDS_REVIEW from all totals & reports
         val inRangeConfirmed = allRecords.filter { record ->
-            (record.category == TransactionCategory.HOME || record.category == TransactionCategory.ME) &&
-                record.timestamp in startMillis..endMillis
+            record.category.isConfirmed() && record.timestamp in startMillis..endMillis
         }
 
-        val homeTotal = inRangeConfirmed
-            .filter { it.category == TransactionCategory.HOME }
-            .sumOf { it.amount }
+        val totalSpend = inRangeConfirmed.sumOf { it.amount }
 
-        val meTotal = inRangeConfirmed
-            .filter { it.category == TransactionCategory.ME }
-            .sumOf { it.amount }
+        // Build lookup from canonical lowercase tag name to metadata
+        val configuredMap = LinkedHashMap<String, ExpenseTag>()
+        configuredTags.forEach { tag ->
+            configuredMap[tag.name.trim().lowercase()] = tag
+        }
 
-        val totalSpend = homeTotal + meTotal
-        val homePercent = if (totalSpend > 0.0) ((homeTotal / totalSpend) * 100.0).toFloat() else 0f
-        val mePercent = if (totalSpend > 0.0) ((meTotal / totalSpend) * 100.0).toFloat() else 0f
+        // Group confirmed records by resolved tag name (case-insensitive)
+        val groupedByTag = LinkedHashMap<String, MutableList<TransactionRecord>>()
+        configuredTags.forEach { tag ->
+            groupedByTag[tag.name.trim()] = mutableListOf()
+        }
+
+        inRangeConfirmed.forEach { record ->
+            val resolved = record.resolvedTagName()
+            val configuredMatch = configuredMap[resolved.lowercase()]?.name
+            val canonicalKey = configuredMatch
+                ?: groupedByTag.keys.firstOrNull { it.equals(resolved, ignoreCase = true) }
+                ?: resolved
+            groupedByTag.getOrPut(canonicalKey) { mutableListOf() }.add(record)
+        }
+
+        val tagTotals = groupedByTag.entries.map { (name, items) ->
+            val sum = items.sumOf { it.amount }
+            val configured = configuredMap[name.lowercase()]
+            val pct = if (totalSpend > 0.0) ((sum / totalSpend) * 100.0).toFloat() else 0f
+            TagSpend(
+                tagName = name,
+                colorHex = configured?.colorHex ?: TagColors.fallbackColorFor(name),
+                amount = sum,
+                percent = pct,
+                transactionCount = items.size,
+                isDefault = configured?.isDefault
+                    ?: (name.equals(TransactionCategory.TAG_HOME, ignoreCase = true) ||
+                        name.equals(TransactionCategory.TAG_ME, ignoreCase = true))
+            )
+        }.sortedWith(
+            compareByDescending<TagSpend> { it.amount > 0.0 }
+                .thenByDescending { it.amount }
+                .thenByDescending { it.isDefault }
+                .thenBy { it.tagName.lowercase() }
+        )
 
         val keyFmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
         val labelFmt = SimpleDateFormat("d MMM", Locale.getDefault())
 
-        val dailyBuckets = inRangeConfirmed
+        val activeTagFilter = selectedTagFilter?.trim()?.takeIf { it.isNotEmpty() }
+        val scopedRecords = if (activeTagFilter == null) {
+            inRangeConfirmed
+        } else {
+            inRangeConfirmed.filter { it.resolvedTagName().equals(activeTagFilter, ignoreCase = true) }
+        }
+
+        val dailyBuckets = scopedRecords
             .groupBy { keyFmt.format(Date(it.timestamp)) }
             .toSortedMap()
             .map { (dayKey, items) ->
                 val sampleTs = items.first().timestamp
+                val perTag = LinkedHashMap<String, Double>()
+                items.forEach { record ->
+                    val resolved = record.resolvedTagName()
+                    val canonical = configuredMap[resolved.lowercase()]?.name ?: resolved
+                    perTag[canonical] = (perTag[canonical] ?: 0.0) + record.amount
+                }
                 DailySpendBucket(
                     dayKey = dayKey,
                     dayLabel = labelFmt.format(Date(sampleTs)),
-                    homeAmount = items.filter { it.category == TransactionCategory.HOME }.sumOf { it.amount },
-                    meAmount = items.filter { it.category == TransactionCategory.ME }.sumOf { it.amount }
+                    tagAmounts = perTag
                 )
             }
             .takeLast(14)
 
-        val scopedForMerchants = when (merchantScope) {
-            MerchantScopeFilter.ALL -> inRangeConfirmed
-            MerchantScopeFilter.HOME -> inRangeConfirmed.filter { it.category == TransactionCategory.HOME }
-            MerchantScopeFilter.ME -> inRangeConfirmed.filter { it.category == TransactionCategory.ME }
-        }
-
-        val topMerchants = scopedForMerchants
+        val topMerchants = scopedRecords
             .groupBy { it.recipient.trim().ifBlank { "Unknown" } }
             .map { (name, items) ->
+                val perTag = LinkedHashMap<String, Double>()
+                items.forEach { record ->
+                    val resolved = record.resolvedTagName()
+                    val canonical = configuredMap[resolved.lowercase()]?.name ?: resolved
+                    perTag[canonical] = (perTag[canonical] ?: 0.0) + record.amount
+                }
                 MerchantSpend(
                     merchantName = name,
-                    homeAmount = items.filter { it.category == TransactionCategory.HOME }.sumOf { it.amount },
-                    meAmount = items.filter { it.category == TransactionCategory.ME }.sumOf { it.amount },
+                    tagAmounts = perTag,
                     transactionCount = items.size
                 )
             }
@@ -165,22 +223,20 @@ object SpendingAnalytics {
 
         val query = searchQuery.trim().lowercase()
         val ledgerRecords = if (query.isEmpty()) {
-            inRangeConfirmed
+            scopedRecords
         } else {
-            inRangeConfirmed.filter {
+            scopedRecords.filter {
                 it.recipient.lowercase().contains(query) ||
                     it.senderId.lowercase().contains(query) ||
                     it.rawMessage.lowercase().contains(query) ||
+                    it.resolvedTagName().lowercase().contains(query) ||
                     it.amount.toString().contains(query)
             }
         }
 
         return SpendingSummary(
             totalSpend = totalSpend,
-            homeTotal = homeTotal,
-            meTotal = meTotal,
-            homePercent = homePercent,
-            mePercent = mePercent,
+            tagTotals = tagTotals,
             transactionCount = inRangeConfirmed.size,
             dailySeries = dailyBuckets,
             topMerchants = topMerchants,

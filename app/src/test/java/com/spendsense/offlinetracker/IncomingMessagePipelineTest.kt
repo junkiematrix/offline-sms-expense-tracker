@@ -296,7 +296,7 @@ private class InMemoryTransactionDao : TransactionDao {
     fun allRecords(): List<TransactionRecord> = items.toList()
 
     override fun observeConfirmed(): Flow<List<TransactionRecord>> =
-        flow.map { list -> list.filter { it.category == TransactionCategory.HOME || it.category == TransactionCategory.ME } }
+        flow.map { list -> list.filter { it.category.isConfirmed() } }
 
     override fun observePendingAndReview(): Flow<List<TransactionRecord>> =
         flow.map { list -> list.filter { it.category == TransactionCategory.PENDING || it.category == TransactionCategory.NEEDS_REVIEW } }
@@ -344,7 +344,7 @@ private class InMemoryTransactionDao : TransactionDao {
     }
 
     override suspend fun getUnsyncedConfirmed(): List<TransactionRecord> =
-        items.filter { (it.category == TransactionCategory.HOME || it.category == TransactionCategory.ME) && !it.isSyncedToCloud }
+        items.filter { it.category.isConfirmed() && !it.isSyncedToCloud }
 
     override suspend fun markSynced(ids: List<Long>) {
         ids.forEach { id ->

@@ -3,7 +3,10 @@ package com.spendsense.offlinetracker.data.repository
 import android.content.Context
 import com.spendsense.offlinetracker.data.local.ActivityLogDao
 import com.spendsense.offlinetracker.data.local.ActivityLogEntry
+import com.spendsense.offlinetracker.data.local.ExpenseTag
+import com.spendsense.offlinetracker.data.local.ExpenseTagDao
 import com.spendsense.offlinetracker.data.local.MatchMode
+import com.spendsense.offlinetracker.data.local.TagColors
 import com.spendsense.offlinetracker.data.local.TrackedSender
 import com.spendsense.offlinetracker.data.local.TrackedSenderDao
 import com.spendsense.offlinetracker.data.local.TransactionCategory
@@ -14,14 +17,77 @@ import com.spendsense.offlinetracker.data.sync.SyncResult
 import com.spendsense.offlinetracker.notifications.NotificationHelper
 import kotlinx.coroutines.flow.Flow
 
+sealed interface TagAddResult {
+    data class Added(val tag: ExpenseTag) : TagAddResult
+    data class Error(val message: String) : TagAddResult
+}
+
 class ExpenseRepository(
     private val context: Context,
     private val senderDao: TrackedSenderDao,
     private val transactionDao: TransactionDao,
     private val activityLogDao: ActivityLogDao,
+    private val tagDao: ExpenseTagDao,
     private val cloudBackupRepository: CloudBackupRepository
 ) {
     fun observeTrackedSenders(): Flow<List<TrackedSender>> = senderDao.observeAll()
+
+    fun observeTags(): Flow<List<ExpenseTag>> = tagDao.observeAll()
+
+    suspend fun ensureDefaultTags() {
+        val defaults = listOf(
+            ExpenseTag(
+                name = TransactionCategory.TAG_HOME,
+                colorHex = TagColors.HOME_COLOR,
+                isDefault = true,
+                sortOrder = 0,
+                createdAt = 0L
+            ),
+            ExpenseTag(
+                name = TransactionCategory.TAG_ME,
+                colorHex = TagColors.ME_COLOR,
+                isDefault = true,
+                sortOrder = 1,
+                createdAt = 0L
+            )
+        )
+        defaults.forEach { defaultTag ->
+            if (tagDao.findByNameIgnoreCase(defaultTag.name) == null) {
+                runCatching { tagDao.insert(defaultTag) }
+            }
+        }
+    }
+
+    suspend fun addTag(rawName: String, colorHex: Long): TagAddResult {
+        val cleanName = rawName.trim().replace(Regex("\\s+"), " ")
+        if (cleanName.isEmpty()) {
+            return TagAddResult.Error("Enter a tag name")
+        }
+        if (cleanName.length > 24) {
+            return TagAddResult.Error("Tag name must be 24 characters or fewer")
+        }
+        val reserved = setOf("all", "ignore", "ignored", "pending", "review", "other")
+        if (cleanName.lowercase() in reserved) {
+            return TagAddResult.Error("'$cleanName' is a reserved system label")
+        }
+        if (tagDao.findByNameIgnoreCase(cleanName) != null) {
+            return TagAddResult.Error("Tag '$cleanName' already exists")
+        }
+        val order = tagDao.count()
+        val entity = ExpenseTag(
+            name = cleanName,
+            colorHex = colorHex,
+            isDefault = false,
+            sortOrder = order
+        )
+        val id = tagDao.insert(entity)
+        return TagAddResult.Added(entity.copy(id = id))
+    }
+
+    suspend fun deleteTag(tag: ExpenseTag): Boolean {
+        if (tag.isDefault) return false
+        return tagDao.deleteCustomById(tag.id) > 0
+    }
 
     fun observeConfirmedTransactions(): Flow<List<TransactionRecord>> =
         transactionDao.observeConfirmed()
@@ -131,28 +197,29 @@ class ExpenseRepository(
         record: TransactionRecord,
         newAmount: Double,
         newRecipient: String,
-        category: TransactionCategory
+        tagName: String
     ) {
+        val cleanTag = tagName.trim().ifBlank { TransactionCategory.TAG_ME }
+        val category = TransactionCategory.forTagName(cleanTag)
         val updated = record.copy(
             amount = newAmount,
             recipient = newRecipient.trim().ifBlank { record.recipient },
-            category = category
+            category = category,
+            tagName = cleanTag,
+            isSyncedToCloud = false
         )
         transactionDao.update(updated)
         NotificationHelper.cancelNotification(context, record.id)
-
-        if (category == TransactionCategory.HOME || category == TransactionCategory.ME) {
-            cloudBackupRepository.syncSingleTransaction(updated)
-        }
+        cloudBackupRepository.syncSingleTransaction(updated)
     }
 
-    suspend fun switchCategory(record: TransactionRecord) {
-        val toggled = when (record.category) {
-            TransactionCategory.HOME -> TransactionCategory.ME
-            TransactionCategory.ME -> TransactionCategory.HOME
-            else -> return
-        }
-        val updated = record.copy(category = toggled, isSyncedToCloud = false)
+    suspend fun retagTransaction(record: TransactionRecord, newTagName: String) {
+        val cleanTag = newTagName.trim().ifBlank { return }
+        val updated = record.copy(
+            category = TransactionCategory.forTagName(cleanTag),
+            tagName = cleanTag,
+            isSyncedToCloud = false
+        )
         transactionDao.update(updated)
         cloudBackupRepository.syncSingleTransaction(updated)
     }

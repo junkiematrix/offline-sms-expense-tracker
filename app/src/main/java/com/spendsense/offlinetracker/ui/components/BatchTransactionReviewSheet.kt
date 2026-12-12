@@ -1,8 +1,10 @@
 package com.spendsense.offlinetracker.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -16,7 +18,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -25,8 +29,6 @@ import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
-import androidx.compose.material.icons.rounded.Home
-import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
@@ -50,6 +52,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import com.spendsense.offlinetracker.data.local.ExpenseTag
+import com.spendsense.offlinetracker.data.local.TagColors
 import com.spendsense.offlinetracker.data.local.TransactionCategory
 import com.spendsense.offlinetracker.notifications.NotificationHelper
 import com.spendsense.offlinetracker.ui.BatchReviewItem
@@ -62,14 +66,25 @@ import java.util.Locale
 @Composable
 fun BatchTransactionReviewSheet(
     state: BatchReviewState,
-    onSelectCategory: (recordId: Long, category: TransactionCategory) -> Unit,
+    tags: List<ExpenseTag>,
+    onSelectTag: (recordId: Long, tagName: String?) -> Unit,
     onAmountChange: (recordId: Long, amount: String) -> Unit,
     onRecipientChange: (recordId: Long, recipient: String) -> Unit,
-    onSetAllCategory: (TransactionCategory) -> Unit,
+    onSetAllSelection: (tagName: String?) -> Unit,
     onSaveAll: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val effectiveTags = remember(tags) {
+        if (tags.isNotEmpty()) {
+            tags
+        } else {
+            listOf(
+                ExpenseTag(id = -1, name = TransactionCategory.TAG_HOME, colorHex = TagColors.HOME_COLOR, isDefault = true),
+                ExpenseTag(id = -2, name = TransactionCategory.TAG_ME, colorHex = TagColors.ME_COLOR, isDefault = true)
+            )
+        }
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -120,24 +135,27 @@ fun BatchTransactionReviewSheet(
             }
 
             if (state.items.isNotEmpty()) {
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    TextButton(onClick = { onSetAllCategory(TransactionCategory.HOME) }) {
-                        Icon(Icons.Rounded.Home, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("All Home")
+                    items(items = effectiveTags, key = { it.name }) { tag ->
+                        TextButton(onClick = { onSetAllSelection(tag.name) }) {
+                            Icon(
+                                imageVector = tagIconFor(tag.name),
+                                contentDescription = null,
+                                tint = tagColorFor(tag.colorHex),
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text("All ${tag.name}")
+                        }
                     }
-                    TextButton(onClick = { onSetAllCategory(TransactionCategory.ME) }) {
-                        Icon(Icons.Rounded.Person, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("All Me")
-                    }
-                    TextButton(onClick = { onSetAllCategory(TransactionCategory.IGNORED) }) {
-                        Icon(Icons.Rounded.Block, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("Ignore All")
+                    item(key = "ignore_all") {
+                        TextButton(onClick = { onSetAllSelection(null) }) {
+                            Icon(Icons.Rounded.Block, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Ignore All")
+                        }
                     }
                 }
 
@@ -154,7 +172,8 @@ fun BatchTransactionReviewSheet(
                     ) { item ->
                         BatchReviewItemCard(
                             item = item,
-                            onSelectCategory = { cat -> onSelectCategory(item.record.id, cat) },
+                            tags = effectiveTags,
+                            onSelectTag = { chosen -> onSelectTag(item.record.id, chosen) },
                             onAmountChange = { amt -> onAmountChange(item.record.id, amt) },
                             onRecipientChange = { rec -> onRecipientChange(item.record.id, rec) }
                         )
@@ -187,10 +206,7 @@ fun BatchTransactionReviewSheet(
                 }
 
                 if (state.items.isNotEmpty()) {
-                    val addCount = state.items.count {
-                        it.selectedCategory == TransactionCategory.HOME ||
-                            it.selectedCategory == TransactionCategory.ME
-                    }
+                    val addCount = state.items.count { it.selectedTagName != null }
                     Button(
                         onClick = onSaveAll,
                         enabled = !state.isProcessing,
@@ -207,10 +223,12 @@ fun BatchTransactionReviewSheet(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun BatchReviewItemCard(
     item: BatchReviewItem,
-    onSelectCategory: (TransactionCategory) -> Unit,
+    tags: List<ExpenseTag>,
+    onSelectTag: (String?) -> Unit,
     onAmountChange: (String) -> Unit,
     onRecipientChange: (String) -> Unit
 ) {
@@ -269,37 +287,35 @@ private fun BatchReviewItemCard(
                 )
             }
 
-            // Home / Me / Ignore selection row
-            Row(
+            // All configured tags + Ignore selection
+            FlowRow(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
+                tags.forEach { tag ->
+                    val isSelected = item.selectedTagName?.equals(tag.name, ignoreCase = true) == true
+                    val accent = tagColorFor(tag.colorHex)
+                    FilterChip(
+                        selected = isSelected,
+                        onClick = { onSelectTag(tag.name) },
+                        leadingIcon = {
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .background(accent, CircleShape)
+                            )
+                        },
+                        label = { Text(tag.name) }
+                    )
+                }
                 FilterChip(
-                    selected = item.selectedCategory == TransactionCategory.HOME,
-                    onClick = { onSelectCategory(TransactionCategory.HOME) },
-                    leadingIcon = {
-                        Icon(Icons.Rounded.Home, contentDescription = null, modifier = Modifier.size(16.dp))
-                    },
-                    label = { Text("Home") },
-                    modifier = Modifier.weight(1f)
-                )
-                FilterChip(
-                    selected = item.selectedCategory == TransactionCategory.ME,
-                    onClick = { onSelectCategory(TransactionCategory.ME) },
-                    leadingIcon = {
-                        Icon(Icons.Rounded.Person, contentDescription = null, modifier = Modifier.size(16.dp))
-                    },
-                    label = { Text("Me") },
-                    modifier = Modifier.weight(1f)
-                )
-                FilterChip(
-                    selected = item.selectedCategory == TransactionCategory.IGNORED,
-                    onClick = { onSelectCategory(TransactionCategory.IGNORED) },
+                    selected = item.selectedTagName == null,
+                    onClick = { onSelectTag(null) },
                     leadingIcon = {
                         Icon(Icons.Rounded.Block, contentDescription = null, modifier = Modifier.size(16.dp))
                     },
-                    label = { Text("Ignore") },
-                    modifier = Modifier.weight(1f)
+                    label = { Text("Ignore") }
                 )
             }
 

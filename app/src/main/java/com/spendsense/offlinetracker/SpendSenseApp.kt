@@ -63,6 +63,7 @@ class SpendSenseApp : Application() {
             senderDao = database.trackedSenderDao(),
             transactionDao = database.transactionDao(),
             activityLogDao = database.activityLogDao(),
+            tagDao = database.expenseTagDao(),
             cloudBackupRepository = backupRepository
         )
 

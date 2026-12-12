@@ -1,11 +1,13 @@
 package com.spendsense.offlinetracker
 
+import com.spendsense.offlinetracker.data.local.ExpenseTag
+import com.spendsense.offlinetracker.data.local.TagColors
 import com.spendsense.offlinetracker.data.local.TransactionCategory
 import com.spendsense.offlinetracker.data.local.TransactionRecord
-import com.spendsense.offlinetracker.domain.MerchantScopeFilter
 import com.spendsense.offlinetracker.domain.SpendingAnalytics
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SpendingAnalyticsTest {
@@ -69,8 +71,7 @@ class SpendingAnalyticsTest {
         val summary = SpendingAnalytics.summarize(
             allRecords = records,
             startMillis = now - 60_000L,
-            endMillis = now,
-            merchantScope = MerchantScopeFilter.ALL
+            endMillis = now
         )
 
         assertEquals(2000.0, summary.totalSpend, 0.001)
@@ -95,7 +96,7 @@ class SpendingAnalyticsTest {
             allRecords = records,
             startMillis = now - 1_000L,
             endMillis = now + 1_000L,
-            merchantScope = MerchantScopeFilter.ME,
+            selectedTagFilter = TransactionCategory.TAG_ME,
             searchQuery = "swiggy"
         )
 
@@ -103,5 +104,63 @@ class SpendingAnalyticsTest {
         assertEquals("Swiggy", meOnly.topMerchants.first().merchantName)
         assertEquals(1, meOnly.filteredTransactions.size)
         assertEquals(662.0, meOnly.filteredTransactions.first().amount, 0.001)
+    }
+
+    @Test
+    fun `custom tags Mom and Dad calculate shares and filter cleanly`() {
+        val now = 1_700_000_000_000L
+        val configuredTags = listOf(
+            ExpenseTag(id = 1, name = "Home", colorHex = TagColors.HOME_COLOR, isDefault = true, sortOrder = 0),
+            ExpenseTag(id = 2, name = "Me", colorHex = TagColors.ME_COLOR, isDefault = true, sortOrder = 1),
+            ExpenseTag(id = 3, name = "Mom", colorHex = TagColors.PRESETS[2], isDefault = false, sortOrder = 2),
+            ExpenseTag(id = 4, name = "Dad", colorHex = TagColors.PRESETS[3], isDefault = false, sortOrder = 3)
+        )
+        val records = listOf(
+            TransactionRecord(
+                id = 1, senderId = "HDFC", rawMessage = "Pharmacy", messageHash = "h1",
+                amount = 1000.0, recipient = "Apollo", category = TransactionCategory.CUSTOM,
+                timestamp = now - 5_000L, tagName = "Mom"
+            ),
+            TransactionRecord(
+                id = 2, senderId = "HDFC", rawMessage = "Fuel", messageHash = "h2",
+                amount = 2000.0, recipient = "Shell", category = TransactionCategory.CUSTOM,
+                timestamp = now - 4_000L, tagName = "Dad"
+            ),
+            TransactionRecord(
+                id = 3, senderId = "FED", rawMessage = "Milk", messageHash = "h3",
+                amount = 500.0, recipient = "BigBasket", category = TransactionCategory.HOME,
+                timestamp = now - 3_000L, tagName = "Home"
+            ),
+            TransactionRecord(
+                id = 4, senderId = "FED", rawMessage = "Coffee", messageHash = "h4",
+                amount = 500.0, recipient = "Blue Tokai", category = TransactionCategory.ME,
+                timestamp = now - 2_000L, tagName = "Me"
+            )
+        )
+
+        val summary = SpendingAnalytics.summarize(
+            allRecords = records,
+            startMillis = now - 60_000L,
+            endMillis = now,
+            configuredTags = configuredTags
+        )
+
+        assertEquals(4000.0, summary.totalSpend, 0.001)
+        assertEquals(4, summary.tagTotals.size)
+        assertEquals(1000.0, summary.amountForTag("Mom"), 0.001)
+        assertEquals(2000.0, summary.amountForTag("Dad"), 0.001)
+        assertEquals(25.0f, summary.percentForTag("Mom"), 0.1f)
+        assertEquals(50.0f, summary.percentForTag("Dad"), 0.1f)
+
+        val momFiltered = SpendingAnalytics.summarize(
+            allRecords = records,
+            startMillis = now - 60_000L,
+            endMillis = now,
+            configuredTags = configuredTags,
+            selectedTagFilter = "Mom"
+        )
+        assertEquals(1, momFiltered.filteredTransactions.size)
+        assertEquals("Apollo", momFiltered.filteredTransactions.single().recipient)
+        assertTrue(momFiltered.topMerchants.single().merchantName == "Apollo")
     }
 }

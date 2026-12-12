@@ -9,8 +9,13 @@ import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
-    entities = [TrackedSender::class, TransactionRecord::class, ActivityLogEntry::class],
-    version = 2,
+    entities = [
+        TrackedSender::class,
+        TransactionRecord::class,
+        ActivityLogEntry::class,
+        ExpenseTag::class
+    ],
+    version = 3,
     exportSchema = true
 )
 @TypeConverters(Converters::class)
@@ -18,6 +23,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun trackedSenderDao(): TrackedSenderDao
     abstract fun transactionDao(): TransactionDao
     abstract fun activityLogDao(): ActivityLogDao
+    abstract fun expenseTagDao(): ExpenseTagDao
 
     companion object {
         @Volatile
@@ -45,6 +51,47 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                createTagsTableAndSeed(db)
+                db.execSQL(
+                    "ALTER TABLE `transaction_records` ADD COLUMN `tagName` TEXT NOT NULL DEFAULT ''"
+                )
+                db.execSQL(
+                    "UPDATE `transaction_records` SET `tagName` = 'Home' WHERE `category` = 'HOME' AND `tagName` = ''"
+                )
+                db.execSQL(
+                    "UPDATE `transaction_records` SET `tagName` = 'Me' WHERE `category` = 'ME' AND `tagName` = ''"
+                )
+            }
+        }
+
+        private fun createTagsTableAndSeed(db: SupportSQLiteDatabase) {
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS `expense_tags` (
+                    `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                    `name` TEXT NOT NULL,
+                    `colorHex` INTEGER NOT NULL,
+                    `isDefault` INTEGER NOT NULL,
+                    `sortOrder` INTEGER NOT NULL,
+                    `createdAt` INTEGER NOT NULL
+                )
+                """.trimIndent()
+            )
+            db.execSQL(
+                "CREATE UNIQUE INDEX IF NOT EXISTS `index_expense_tags_name` ON `expense_tags` (`name`)"
+            )
+            db.execSQL(
+                "INSERT OR IGNORE INTO `expense_tags` (`name`, `colorHex`, `isDefault`, `sortOrder`, `createdAt`) " +
+                    "VALUES ('${TransactionCategory.TAG_HOME}', ${TagColors.HOME_COLOR}, 1, 0, 0)"
+            )
+            db.execSQL(
+                "INSERT OR IGNORE INTO `expense_tags` (`name`, `colorHex`, `isDefault`, `sortOrder`, `createdAt`) " +
+                    "VALUES ('${TransactionCategory.TAG_ME}', ${TagColors.ME_COLOR}, 1, 1, 0)"
+            )
+        }
+
         fun getInstance(context: Context): AppDatabase {
             return instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(
@@ -52,7 +99,13 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "spendsense_offline.db"
                 )
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                    .addCallback(object : Callback() {
+                        override fun onCreate(db: SupportSQLiteDatabase) {
+                            super.onCreate(db)
+                            createTagsTableAndSeed(db)
+                        }
+                    })
                     .fallbackToDestructiveMigration(dropAllTables = false)
                     .build()
                     .also { instance = it }

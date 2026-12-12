@@ -14,7 +14,45 @@ enum class TransactionCategory {
     NEEDS_REVIEW,
     HOME,
     ME,
-    IGNORED
+    CUSTOM,
+    IGNORED;
+
+    fun isConfirmed(): Boolean = this == HOME || this == ME || this == CUSTOM
+
+    companion object {
+        const val TAG_HOME = "Home"
+        const val TAG_ME = "Me"
+
+        fun forTagName(tagName: String): TransactionCategory = when {
+            tagName.trim().equals(TAG_HOME, ignoreCase = true) -> HOME
+            tagName.trim().equals(TAG_ME, ignoreCase = true) -> ME
+            else -> CUSTOM
+        }
+    }
+}
+
+object TagColors {
+    const val HOME_COLOR = 0xFF006A57L
+    const val ME_COLOR = 0xFF4C57A9L
+
+    val PRESETS: List<Long> = listOf(
+        0xFF006A57L, // Emerald
+        0xFF4C57A9L, // Indigo
+        0xFF8D4E00L, // Warm Amber
+        0xFF006874L, // Deep Teal
+        0xFF9C4146L, // Rose Terracotta
+        0xFF6750A4L, // Royal Violet
+        0xFF3F6900L, // Forest Olive
+        0xFF005AC1L  // Cobalt Blue
+    )
+
+    fun fallbackColorFor(tagName: String): Long {
+        val trimmed = tagName.trim()
+        if (trimmed.equals(TransactionCategory.TAG_HOME, ignoreCase = true)) return HOME_COLOR
+        if (trimmed.equals(TransactionCategory.TAG_ME, ignoreCase = true)) return ME_COLOR
+        val idx = ((trimmed.lowercase().hashCode() and 0x7fffffff) % PRESETS.size)
+        return PRESETS[idx]
+    }
 }
 
 enum class ActivityOutcome {
@@ -58,7 +96,34 @@ data class TransactionRecord(
     val recipient: String,
     val category: TransactionCategory = TransactionCategory.PENDING,
     val timestamp: Long = System.currentTimeMillis(),
-    val isSyncedToCloud: Boolean = false
+    val isSyncedToCloud: Boolean = false,
+    val tagName: String = ""
+) {
+    fun resolvedTagName(): String {
+        val explicit = tagName.trim()
+        if (explicit.isNotEmpty()) return explicit
+        return when (category) {
+            TransactionCategory.HOME -> TransactionCategory.TAG_HOME
+            TransactionCategory.ME -> TransactionCategory.TAG_ME
+            TransactionCategory.IGNORED -> "Ignored"
+            TransactionCategory.PENDING -> "Pending"
+            TransactionCategory.NEEDS_REVIEW -> "Review"
+            TransactionCategory.CUSTOM -> "Custom"
+        }
+    }
+}
+
+@Entity(
+    tableName = "expense_tags",
+    indices = [Index(value = ["name"], unique = true)]
+)
+data class ExpenseTag(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    val name: String,
+    val colorHex: Long,
+    val isDefault: Boolean = false,
+    val sortOrder: Int = 0,
+    val createdAt: Long = System.currentTimeMillis()
 )
 
 @Entity(
